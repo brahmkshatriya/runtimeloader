@@ -39,5 +39,5 @@ macOS, native Windows, and iOS device execution.
 ## Release changes
 
 Keep `gradle/runtime-loader-release.properties`, `CHANGELOG.md`, and README coordinates in sync. Do
-not publish a `SNAPSHOT` version to the Gradle Plugin Portal. Public releases use the three reusable
+not publish a `SNAPSHOT` version to Maven Central. Public releases use the reusable
 plugin IDs only; demo/store plugins are repository-local examples in `build-logic:demo-plugins`.

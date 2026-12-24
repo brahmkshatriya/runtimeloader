@@ -32,29 +32,16 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             api("org.jetbrains.compose.runtime:runtime:1.14.0-alpha01")
-            api("dev.brahmkshatriya.compose.foundation:foundation:1.14.0-alpha01")
-            api("dev.brahmkshatriya.compose.material3:material3:1.14.0-alpha01")
+            api("org.jetbrains.compose.foundation:foundation:1.14.0-alpha01")
+            api("org.jetbrains.compose.material3:material3:1.14.0-alpha01")
             implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
         }
-        linuxX64Main.dependencies {
-            api("dev.brahmkshatriya.compose.runtime:runtime:1.14.0-alpha01")
-            api("dev.brahmkshatriya.compose.foundation:foundation:1.14.0-alpha01")
-            api("dev.brahmkshatriya.compose.material3:material3:1.14.0-alpha01")
-        }
-        linuxArm64Main.dependencies {
-            api("dev.brahmkshatriya.compose.runtime:runtime:1.14.0-alpha01")
-            api("dev.brahmkshatriya.compose.foundation:foundation:1.14.0-alpha01")
-            api("dev.brahmkshatriya.compose.material3:material3:1.14.0-alpha01")
-        }
-        mingwX64Main.dependencies {
-            api("dev.brahmkshatriya.compose.runtime:runtime:1.14.0-alpha01")
-            api("dev.brahmkshatriya.compose.foundation:foundation:1.14.0-alpha01")
-            api("dev.brahmkshatriya.compose.material3:material3:1.14.0-alpha01")
-        }
-        macosArm64Main.dependencies {
-            api("dev.brahmkshatriya.compose.runtime:runtime:1.14.0-alpha01")
-            api("dev.brahmkshatriya.compose.foundation:foundation:1.14.0-alpha01")
-            api("dev.brahmkshatriya.compose.material3:material3:1.14.0-alpha01")
+        named("desktopNativeMain") {
+            dependencies {
+                api("dev.brahmkshatriya.compose.runtime:runtime:1.14.0-alpha01")
+                api("dev.brahmkshatriya.compose.foundation:foundation:1.14.0-alpha01")
+                api("dev.brahmkshatriya.compose.material3:material3:1.14.0-alpha01")
+            }
         }
     }
 }

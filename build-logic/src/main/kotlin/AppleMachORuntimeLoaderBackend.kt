@@ -324,7 +324,7 @@ internal class AppleMachORuntimeLoaderBackend(
                 "-linker-option", symbol,
             )
         }
-        appendLinkInputs(command, graph, order, hybridCache, linkDirectories, linkerOptions)
+        appendLinkInputs(command, graph, order, hybridCache, linkDirectories, linkerOptions, log)
         log(
             if (openWorld) "linking open-world macOS/Mach-O host with process-visible Kotlin ABI"
             else "linking macOS/Mach-O host with ${requiredExports.size} module-required process exports"
@@ -381,7 +381,7 @@ internal class AppleMachORuntimeLoaderBackend(
         }
         val swiftLibraryDirectory = activeIosSwiftLibraryDirectory()
         command += listOf("-linker-option", "-L${swiftLibraryDirectory.absolutePath}")
-        appendLinkInputs(command, graph, order, hybridCache, linkDirectories, linkerOptions)
+        appendLinkInputs(command, graph, order, hybridCache, linkDirectories, linkerOptions, log)
         log("linking iOS/Mach-O host framework with ${requiredExports.size} module-required Kotlin exports")
         runCommand(command)
 
@@ -398,7 +398,9 @@ internal class AppleMachORuntimeLoaderBackend(
         hybridCache: File,
         linkDirectories: List<File>,
         linkerOptions: List<String>,
+        log: (String) -> Unit,
     ) {
+        val sdkRoot = activeSdkPath()
         linkDirectories.forEach { directory ->
             command += listOf("-linker-option", "-L${directory.absolutePath}")
             command += listOf("-linker-option", "-F${directory.absolutePath}")
@@ -406,10 +408,130 @@ internal class AppleMachORuntimeLoaderBackend(
         linkerOptions.forEach { option -> command += listOf("-linker-option", option) }
         order.forEach { name ->
             val item = graph.getValue(name)
-            command += listOf("-library", item.path.absolutePath)
+            val linkLibrary = sanitizedApplePlatformLibrary(
+                hybridCache = hybridCache,
+                name = name,
+                source = item.path,
+                sdkRoot = sdkRoot,
+                linkDirectories = linkDirectories,
+                log = log,
+            )
+            command += listOf("-library", linkLibrary.absolutePath)
             if (cacheArchive(hybridCache, name) != null) {
-                command += "-Xcached-library=${item.path.absolutePath},${cacheDir(hybridCache, name).absolutePath}"
+                command += "-Xcached-library=${linkLibrary.absolutePath},${cacheDir(hybridCache, name).absolutePath}"
             }
+        }
+    }
+
+    private fun activeSdkPath(): File? {
+        val output = runCommand(xcrun("--show-sdk-path"), capture = true, check = false)
+        if (output.exitCode != 0) return null
+        return output.output.trim().takeIf(String::isNotEmpty)?.let(::File)?.takeIf(File::isDirectory)
+    }
+
+    /**
+     * Kotlin/Native platform KLIBs can target a newer Xcode SDK than the active local Xcode
+     * installation (for example Kotlin/Native 2.5.0 targeting Xcode 26.4 while building on
+     * Xcode 16.4). Strip `-framework <Name>` entries absent from the active SDK into a private
+     * copy under `hybridCache` without mutating the Konan distribution.
+     */
+    private fun sanitizedApplePlatformLibrary(
+        hybridCache: File,
+        name: String,
+        source: File,
+        sdkRoot: File?,
+        linkDirectories: List<File>,
+        log: (String) -> Unit,
+    ): File {
+        if (sdkRoot == null || !name.startsWith("org.jetbrains.kotlin.native.platform.") || !source.isDirectory) {
+            return source
+        }
+        val manifestFile = File(source, "default/manifest")
+        if (!manifestFile.isFile) return source
+        val original = manifestFile.readText()
+        if ("-framework " !in original) return source
+
+        val missing = linkedSetOf<String>()
+        val updated = filterUnavailableSdkFrameworks(original, sdkRoot, linkDirectories, missing)
+        if (missing.isEmpty()) return source
+
+        val destDir = File(hybridCache, "runtime-loader-klibs").apply { mkdirs() }
+        val destination = File(destDir, source.name)
+        copyDirectoryKlibWithManifest(source, destination, updated)
+        log("omitted unavailable $sdkName SDK framework(s) ${missing.joinToString()} from $name")
+        return destination
+    }
+
+    private fun filterUnavailableSdkFrameworks(
+        manifest: String,
+        sdkRoot: File,
+        linkDirectories: List<File>,
+        missing: MutableSet<String>,
+    ): String = manifest.lineSequence().joinToString("\n") { line ->
+        if (!line.startsWith("linkerOpts=")) return@joinToString line
+        val tokens = line.removePrefix("linkerOpts=").trim().split(Regex("\\s+")).filter(String::isNotEmpty)
+        val kept = mutableListOf<String>()
+        var index = 0
+        while (index < tokens.size) {
+            val token = tokens[index]
+            if (token == "-framework" && index + 1 < tokens.size) {
+                val frameworkName = tokens[index + 1]
+                if (frameworkExistsInSdk(frameworkName, sdkRoot, linkDirectories)) {
+                    kept += token
+                    kept += frameworkName
+                } else {
+                    missing += frameworkName
+                }
+                index += 2
+            } else {
+                kept += token
+                index += 1
+            }
+        }
+        "linkerOpts=${kept.joinToString(" ")}"
+    }
+
+    private fun frameworkExistsInSdk(
+        frameworkName: String,
+        sdkRoot: File,
+        linkDirectories: List<File>,
+    ): Boolean {
+        val bundleName = "$frameworkName.framework"
+        val sdkLocations = listOf(
+            "System/Library/Frameworks/$bundleName",
+            "System/Library/SubFrameworks/$bundleName",
+            "System/Library/PrivateFrameworks/$bundleName",
+            "System/Cryptexes/OS/System/Library/Frameworks/$bundleName",
+            "System/iOSSupport/System/Library/Frameworks/$bundleName",
+        )
+        if (sdkLocations.any { File(sdkRoot, it).exists() }) return true
+        return linkDirectories.any { File(it, bundleName).exists() }
+    }
+
+    private fun copyDirectoryKlibWithManifest(source: File, destination: File, manifestText: String) {
+        destination.deleteRecursively()
+        source.walkTopDown().forEach { item ->
+            val relative = item.relativeTo(source)
+            val targetFile = File(destination, relative.path)
+            if (item.isDirectory) {
+                targetFile.mkdirs()
+                return@forEach
+            }
+            targetFile.parentFile.mkdirs()
+            if (relative.invariantSeparatorsPath == "default/manifest") {
+                targetFile.writeText(manifestText)
+                return@forEach
+            }
+            runCatching { Files.createLink(targetFile.toPath(), item.toPath()) }
+                .recoverCatching {
+                    Files.copy(
+                        item.toPath(),
+                        targetFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.COPY_ATTRIBUTES,
+                    )
+                }
+                .getOrThrow()
         }
     }
 

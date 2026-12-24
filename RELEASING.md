@@ -73,8 +73,6 @@ mavenCentralUsername=...
 mavenCentralPassword=...
 signing.keyId=...
 signing.password=...
-gradle.publish.key=...
-gradle.publish.secret=...
 ```
 
 `signing.keyId` is required by Gradle's file-based PGP signer and must be the short 8-hex-digit key
@@ -88,8 +86,7 @@ generated at release time.
 CI keeps each target surface isolated on its own runner: JVM, WasmJs, Android, Linux x64,
 Windows x64, macOS Native, and iOS arm64 each have an independent validation job. Release packaging
 and external extension-store packaging run as separate integration jobs rather than being folded
-into a target result. Central and the Plugin Portal are not contacted until every target and
-integration job passes.
+into a target result. Maven Central is not contacted until every target and integration job passes.
 
 ## 4. Maven Central credentials and signing
 
@@ -116,20 +113,22 @@ Publish and automatically release the KMP deployment:
 
 Never commit Central credentials or private signing keys.
 
-## 5. Gradle Plugin Portal
+## 5. Gradle plugins on Maven Central
 
-The Plugin Portal release contains only:
+The Maven Central plugin release contains only:
 
 ```text
 dev.brahmkshatriya.runtime-loader.host
 dev.brahmkshatriya.runtime-loader.module
 ```
 
-The demo plugins under `build-logic:demo-plugins` are intentionally excluded. Configure the Plugin
-Portal API key/secret in the normal Gradle user properties/environment, then publish:
+The demo plugins under `build-logic:demo-plugins` are intentionally excluded. Publish the Gradle
+plugins and their marker POMs to Maven Central with the same Central credentials and signing key:
 
 ```sh
-./gradlew -p build-logic validatePlugins publishPlugins
+./gradlew -p build-logic validatePlugins publishAndReleaseToMavenCentral \
+  -PmavenCentralPublishing=true \
+  -PsignAllPublications=true
 ```
 
 Use the same version already selected in `gradle/runtime-loader-release.properties`.

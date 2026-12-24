@@ -69,28 +69,15 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             implementation(projects.demo.client)
-            implementation("dev.brahmkshatriya.compose.foundation:foundation:1.14.0-alpha01")
-            implementation("dev.brahmkshatriya.compose.material3:material3:1.14.0-alpha01")
+            implementation("org.jetbrains.compose.foundation:foundation:1.14.0-alpha01")
+            implementation("org.jetbrains.compose.material3:material3:1.14.0-alpha01")
         }
-        linuxX64Main.dependencies {
-            compileOnly(projects.runtimeLoader)
-            implementation("dev.brahmkshatriya.compose.foundation:foundation:1.14.0-alpha01")
-            implementation("dev.brahmkshatriya.compose.material3:material3:1.14.0-alpha01")
-        }
-        linuxArm64Main.dependencies {
-            compileOnly(projects.runtimeLoader)
-            implementation("dev.brahmkshatriya.compose.foundation:foundation:1.14.0-alpha01")
-            implementation("dev.brahmkshatriya.compose.material3:material3:1.14.0-alpha01")
-        }
-        mingwX64Main.dependencies {
-            compileOnly(projects.runtimeLoader)
-            implementation("dev.brahmkshatriya.compose.foundation:foundation:1.14.0-alpha01")
-            implementation("dev.brahmkshatriya.compose.material3:material3:1.14.0-alpha01")
-        }
-        macosArm64Main.dependencies {
-            compileOnly(projects.runtimeLoader)
-            implementation("dev.brahmkshatriya.compose.foundation:foundation:1.14.0-alpha01")
-            implementation("dev.brahmkshatriya.compose.material3:material3:1.14.0-alpha01")
+        named("desktopNativeMain") {
+            dependencies {
+                compileOnly(projects.runtimeLoader)
+                implementation("dev.brahmkshatriya.compose.foundation:foundation:1.14.0-alpha01")
+                implementation("dev.brahmkshatriya.compose.material3:material3:1.14.0-alpha01")
+            }
         }
         iosArm64Main.dependencies {
             compileOnly(projects.runtimeLoader)

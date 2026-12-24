@@ -42,3 +42,18 @@ internal fun cacheDir(root: File, uniqueName: String, target: String? = null): F
 
 internal fun cacheArchive(root: File, uniqueName: String, target: String? = null): File? =
     File(cacheDir(root, uniqueName, target), "bin").listFiles()?.firstOrNull { it.extension == "a" }
+
+/**
+ * Kotlin/Native 2.5.0 omits `-ffunction-sections -fdata-sections` from `clangFlags.linux_arm64`
+ * (unlike `linux_x64`), preventing `--gc-sections` from discarding unused `platform.linux`
+ * cinterop wrappers whose symbols are absent from the bundled aarch64 sysroot.
+ */
+internal fun targetStaticCacheCompilerArgs(target: String): List<String> =
+    if (target == "linux_arm64") {
+        listOf(
+            "-Xoverride-konan-properties=clangFlags.linux_arm64=" +
+                "-cc1 -emit-obj -disable-llvm-optzns -x ir -ffunction-sections -fdata-sections",
+        )
+    } else {
+        emptyList()
+    }

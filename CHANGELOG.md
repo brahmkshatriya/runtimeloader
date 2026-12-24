@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1
+
+Cross-platform Native build fixes and unified Maven Central publication for the Gradle plugins.
+
+- Enable `-ffunction-sections -fdata-sections` for `linux_arm64` static caches and `-Wl,--gc-sections` during `linux_arm64` host linking (with cross-toolchain `strip` in `releaseMode`).
+- Prune unreferenced Kotlin/Native distribution platform KLIBs before caching/linking and omit unavailable active-SDK `-framework` linker options in the Apple Mach-O backend for compatibility with older Xcode SDKs.
+- Keep `iosArm64` demo targets on official `org.jetbrains.compose.*` coordinates while routing desktop-native targets through `desktopNativeMain`.
+- Publish the `dev.brahmkshatriya.runtime-loader.host` and `dev.brahmkshatriya.runtime-loader.module` Gradle plugins directly to Maven Central alongside the KMP library.
+
 ## 0.2.0
 
 Kotlin 2.5.0 toolchain upgrade, open-world host SDK mode, and release-mode binary optimization.

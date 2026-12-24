@@ -32,7 +32,7 @@ Typical uses include:
 
 Use the current version shown in the Maven Central badge above for the library and Runtime Loader Gradle plugins.
 
-Make sure your build can use Maven Central and the Gradle Plugin Portal:
+Make sure your build can resolve plugins and libraries from Maven Central:
 
 ```kotlin
 // settings.gradle.kts

@@ -42,8 +42,8 @@ internal class NativeRuntimeLoaderPipeline(
             require(it.id.isNotBlank() && '\n' !in it.id && '=' !in it.id) { "Invalid module id: ${it.id}" }
         }
 
-        val initialPaths = (hostLibraries + hostKlib).map { it.canonicalFile }.distinct()
-        konanHome = detectKonanHome(initialPaths)
+        val rawInitialPaths = (hostLibraries + hostKlib).map { it.canonicalFile }.distinct()
+        konanHome = detectKonanHome(rawInitialPaths)
         if (target == "mingw_x64") {
             val patched = prepareMingwCacheEnabledCompiler(konanHome, workDirectory)
             konanc = patched.executable
@@ -63,7 +63,8 @@ internal class NativeRuntimeLoaderPipeline(
         }
         if (!konanc.isFile) throw GradleException("Kotlin/Native compiler is missing: $konanc")
 
-        val moduleCache = gradleModuleCache(initialPaths)
+        val initialPaths = filterInitialPaths(rawInitialPaths)
+        val moduleCache = gradleModuleCache(rawInitialPaths)
         val resolved = resolveFullGraph(initialPaths, moduleCache)
         val order = topoOrder(resolved.graph)
         val kotlinVersion = compilerVersion()
@@ -247,6 +248,11 @@ internal class NativeRuntimeLoaderPipeline(
         if (!compilerJar.isFile) {
             throw GradleException("Kotlin/Native compiler JAR is missing: $compilerJar")
         }
+        val cachePolicy = when (target) {
+            "mingw_x64" -> "all-build-selective-link-v1"
+            "linux_arm64" -> "all-gc-sections-v1"
+            else -> "all-v1"
+        }
         return sha256Text(
             buildString {
                 appendLine("version=$version")
@@ -254,7 +260,7 @@ internal class NativeRuntimeLoaderPipeline(
                 appendLine("konanHome=${konanHome.canonicalPath}")
                 appendLine("compilerJar=${sha256Path(compilerJar)}")
                 appendLine("releaseMode=$releaseMode")
-                appendLine("cachePolicy=${if (target == "mingw_x64") "all-build-selective-link-v1" else "all-v1"}")
+                appendLine("cachePolicy=$cachePolicy")
             }
         )
     }
@@ -498,6 +504,30 @@ internal class NativeRuntimeLoaderPipeline(
         return matched
     }
 
+    /**
+     * Exclude unreferenced Kotlin/Native distribution platform KLIBs (for example all ~180 Apple
+     * SDK framework stubs on macOS/iOS). Any platform KLIB required by the host, host libraries,
+     * or configured modules is pulled in transitively by [resolveFullGraph].
+     */
+    private fun filterInitialPaths(rawInitialPaths: List<File>): List<File> {
+        val platformRoot = File(konanHome, "klib/platform/$target").canonicalFile.toPath()
+        val result = linkedSetOf<File>()
+        rawInitialPaths.forEach { path ->
+            if (!path.toPath().startsWith(platformRoot)) {
+                result += path
+            }
+        }
+        modules.forEach { module ->
+            inspector.info(module.klib).depends.forEach { dependency ->
+                val platformPath = File(konanHome, "klib/platform/$target/$dependency")
+                if (platformPath.exists()) {
+                    result += platformPath.canonicalFile
+                }
+            }
+        }
+        return result.toList()
+    }
+
     private fun resolveFullGraph(initialPaths: List<File>, moduleCache: File): ResolvedGraph {
         val graph = linkedMapOf<String, Klib>()
         val implementation = linkedSetOf<String>()
@@ -668,6 +698,7 @@ internal class NativeRuntimeLoaderPipeline(
                 konanc.absolutePath,
                 "-target", target,
             )
+            command += targetStaticCacheCompilerArgs(target)
             if (releaseMode) {
                 command += "-Xbinary=smallBinary=true"
             } else {
@@ -708,6 +739,7 @@ internal class NativeRuntimeLoaderPipeline(
             konanc.absolutePath,
             "-target", target,
         )
+        command += targetStaticCacheCompilerArgs(target)
         if (releaseMode) {
             command += "-Xbinary=smallBinary=true"
         } else {

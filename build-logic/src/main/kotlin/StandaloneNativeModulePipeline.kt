@@ -54,6 +54,7 @@ public object StandaloneNativeModulePipeline {
             konanc.absolutePath,
             "-target", sdk.target,
         )
+        compileCmd += targetStaticCacheCompilerArgs(sdk.target)
         if (sdk.releaseMode) {
             compileCmd += "-Xbinary=smallBinary=true"
         } else {

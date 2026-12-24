@@ -231,9 +231,11 @@ internal class LinuxElfRuntimeLoaderBackend(
             "-linker-option", "-Wl,--export-dynamic",
             "-output", output.absolutePath,
         )
+        if (target == "linux_arm64" || releaseMode) {
+            command += listOf("-linker-option", "-Wl,--gc-sections")
+        }
         if (releaseMode) {
             command += listOf(
-                "-linker-option", "-Wl,--gc-sections",
                 "-linker-option", "-Wl,--icf=safe",
                 "-linker-option", "-Wl,-O2",
             )
@@ -263,7 +265,9 @@ internal class LinuxElfRuntimeLoaderBackend(
     }
 
     private fun stripElf(binary: File, modeFlag: String, log: (String) -> Unit) {
-        val stripTool = runCatching { requireTool("strip") }.getOrNull() ?: return
+        val stripTool = linuxToolchain().strip?.absolutePath
+            ?: runCatching { requireTool("strip") }.getOrNull()
+            ?: return
         val before = binary.length()
         runCommand(listOf(stripTool, modeFlag, binary.absolutePath))
         val after = binary.length()
@@ -634,6 +638,7 @@ internal class LinuxElfRuntimeLoaderBackend(
     private data class LinuxToolchain(
         val clang: File,
         val linker: File,
+        val strip: File?,
         val compilerArgs: List<String>,
     )
 
@@ -659,9 +664,11 @@ internal class LinuxElfRuntimeLoaderBackend(
                     "Expected $clang, $linker, and $sysroot. Compile the target once so Kotlin/Native downloads its dependencies."
             )
         }
+        val strip = File(gcc, "$triple/bin/strip").takeIf(File::isFile)
         return LinuxToolchain(
             clang = clang,
             linker = linker,
+            strip = strip,
             compilerArgs = listOf(
                 "--target=$triple",
                 "--sysroot=${sysroot.absolutePath}",

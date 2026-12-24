@@ -1,12 +1,10 @@
-import org.gradle.api.publish.maven.MavenPublication
-import org.gradle.plugin.compatibility.compatibility
 import java.util.Properties
 
 plugins {
     `kotlin-dsl`
     `java-gradle-plugin`
     `maven-publish`
-    id("com.gradle.plugin-publish") version "2.2.1"
+    id("com.vanniktech.maven.publish") version "0.37.0"
 }
 
 val releaseProperties = Properties().apply {
@@ -53,60 +51,45 @@ gradlePlugin {
             implementationClass = "dev.brahmkshatriya.runtimeloader.gradle.RuntimeLoaderHostPlugin"
             displayName = "Kotlin Runtime Loader Host"
             description = "Build and verify host applications that attach separately compiled Runtime Loader modules."
-            tags.set(listOf("kotlin", "kotlin-native", "multiplatform", "runtime", "plugins"))
-            compatibility {
-                features {
-                    configurationCache = true
-                    isolatedProjects = false
-                }
-            }
         }
         create("runtimeLoaderModule") {
             id = "dev.brahmkshatriya.runtime-loader.module"
             implementationClass = "dev.brahmkshatriya.runtimeloader.gradle.RuntimeLoaderModulePlugin"
             displayName = "Kotlin Runtime Loader Module"
             description = "Generate and package consumer-owned runtime-loadable Kotlin module entry bridges."
-            tags.set(listOf("kotlin", "kotlin-native", "multiplatform", "runtime", "plugins"))
-            compatibility {
-                features {
-                    configurationCache = true
-                    isolatedProjects = false
-                }
+        }
+    }
+}
+
+mavenPublishing {
+    coordinates(group.toString(), "runtime-loader-gradle-plugin", version.toString())
+    pom {
+        name.set(projectName)
+        description.set(projectDescription)
+        url.set(projectUrl)
+        licenses {
+            license {
+                name.set(licenseName)
+                url.set(licenseUrl)
+                distribution.set("repo")
             }
+        }
+        developers {
+            developer {
+                id.set(developerId)
+                name.set(developerName)
+                url.set(developerUrl)
+            }
+        }
+        scm {
+            url.set(projectUrl)
+            connection.set("scm:git:$projectUrl.git")
+            developerConnection.set("scm:git:ssh://git@github.com/brahmkshatriya/runtimeloader.git")
         }
     }
 }
 
 publishing {
-    publications.withType<MavenPublication>().configureEach {
-        if (name == "pluginMaven") {
-            artifactId = "runtime-loader-gradle-plugin"
-        }
-        pom {
-            name.set(projectName)
-            description.set(projectDescription)
-            url.set(projectUrl)
-            licenses {
-                license {
-                    name.set(licenseName)
-                    url.set(licenseUrl)
-                    distribution.set("repo")
-                }
-            }
-            developers {
-                developer {
-                    id.set(developerId)
-                    name.set(developerName)
-                    url.set(developerUrl)
-                }
-            }
-            scm {
-                url.set(projectUrl)
-                connection.set("scm:git:$projectUrl.git")
-                developerConnection.set("scm:git:ssh://git@github.com/brahmkshatriya/runtimeloader.git")
-            }
-        }
-    }
     repositories {
         maven {
             name = "releaseTest"

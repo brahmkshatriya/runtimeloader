@@ -7,8 +7,8 @@ pluginManagement {
     }
     plugins {
         kotlin("multiplatform") version "2.5.0"
-        id("dev.brahmkshatriya.runtime-loader.host") version "0.2.0"
-        id("dev.brahmkshatriya.runtime-loader.module") version "0.2.0"
+        id("dev.brahmkshatriya.runtime-loader.host") version "0.2.1"
+        id("dev.brahmkshatriya.runtime-loader.module") version "0.2.1"
     }
 }
 

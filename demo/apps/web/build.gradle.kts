@@ -22,6 +22,6 @@ kotlin {
         implementation(projects.demo.client)
         implementation(projects.runtimeLoader)
         implementation("org.jetbrains.compose.ui:ui:1.14.0-alpha01")
-        implementation("dev.brahmkshatriya.compose.material3:material3:1.14.0-alpha01")
+        implementation("org.jetbrains.compose.material3:material3:1.14.0-alpha01")
     }
 }
