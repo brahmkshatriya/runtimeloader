@@ -1,10 +1,11 @@
-@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+@file:OptIn(ExperimentalForeignApi::class)
 
 package dev.brahmkshatriya.runtimeloader.demo
 
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -18,17 +19,13 @@ import dev.brahmkshatriya.runtimeloader.NativeLoadedCode
 import dev.brahmkshatriya.runtimeloader.RuntimeCodeLoader
 import dev.brahmkshatriya.runtimeloader.createEntry
 import kotlinx.cinterop.ByteVar
-import kotlinx.cinterop.CFunction
-import kotlinx.cinterop.COpaquePointer
-import kotlinx.cinterop.StableRef
+import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.allocArray
-import kotlinx.cinterop.asStableRef
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.invoke
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.readBytes
-import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
 import platform.posix.SEEK_END
 import platform.posix.SEEK_SET
@@ -60,7 +57,7 @@ private class NativeOpenedExtension(
     }
 }
 
-public fun main(args: Array<String>) {
+fun main(args: Array<String>) {
     val inputPath = args.firstOrNull() ?: error("Pass the module .so or external store ZIP path as the first argument")
     val options = args.drop(1).toSet()
     sharedCounter = 0
@@ -103,17 +100,7 @@ private fun runExternalStore(storePath: String, options: Set<String>) {
         pluginRenderCount = 0
         application {
             Window(onCloseRequest = ::exitApplication, title = "Native Extension Store Compose Verification") {
-                MaterialTheme {
-                    Surface(modifier = Modifier.fillMaxSize()) {
-                        ExtensionContentPage(opened.metadata, opened.plugin, onBack = {})
-                        SideEffect {
-                            if (pluginRenderCount > 0) {
-                                println("PASS: Native external-store extension opened on a Compose detail page")
-                                exitApplication()
-                            }
-                        }
-                    }
-                }
+                NativeStoreVerifyContent(opened = opened, onVerified = ::exitApplication)
             }
         }
         opened.close()
@@ -122,32 +109,58 @@ private fun runExternalStore(storePath: String, options: Set<String>) {
 
     application {
         Window(onCloseRequest = ::exitApplication, title = "External Extension Store — Native Desktop") {
-            var opened by remember { mutableStateOf<NativeOpenedExtension?>(null) }
-            DisposableEffect(Unit) {
-                onDispose { opened?.close() }
-            }
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    val current = opened
-                    if (current == null) {
-                        ExtensionStorePage(
-                            extensions = extensions,
-                            onOpen = { metadata ->
-                                opened?.close()
-                                opened = openNativeExtension(store, metadata)
-                            },
-                        )
-                    } else {
-                        ExtensionContentPage(
-                            extension = current.metadata,
-                            plugin = current.plugin,
-                            onBack = {
-                                current.close()
-                                opened = null
-                            },
-                        )
-                    }
+            NativeStoreBrowserContent(store = store, extensions = extensions)
+        }
+    }
+}
+
+@Composable
+private fun NativeStoreVerifyContent(
+    opened: NativeOpenedExtension,
+    onVerified: () -> Unit,
+) {
+    MaterialTheme {
+        Surface(modifier = Modifier.fillMaxSize()) {
+            ExtensionContentPage(opened.metadata, opened.plugin, onBack = {})
+            SideEffect {
+                if (pluginRenderCount > 0) {
+                    println("PASS: Native external-store extension opened on a Compose detail page")
+                    onVerified()
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NativeStoreBrowserContent(
+    store: ExternalExtensionStore,
+    extensions: List<StoreExtension>,
+) {
+    var opened by remember { mutableStateOf<NativeOpenedExtension?>(null) }
+    DisposableEffect(Unit) {
+        onDispose { opened?.close() }
+    }
+    MaterialTheme {
+        Surface(modifier = Modifier.fillMaxSize()) {
+            val current = opened
+            if (current == null) {
+                ExtensionStorePage(
+                    extensions = extensions,
+                    onOpen = { metadata ->
+                        opened?.close()
+                        opened = openNativeExtension(store, metadata)
+                    },
+                )
+            } else {
+                ExtensionContentPage(
+                    extension = current.metadata,
+                    plugin = current.plugin,
+                    onBack = {
+                        current.close()
+                        opened = null
+                    },
+                )
             }
         }
     }

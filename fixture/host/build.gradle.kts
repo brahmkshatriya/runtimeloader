@@ -7,7 +7,7 @@ runtimeLoaderHost {
     // Deliberately no `target`: the plugin must infer both Native targets from this KMP project.
     entryPoint.set("dev.brahmkshatriya.runtimeloader.fixture.main")
     jvmMainClass.set("dev.brahmkshatriya.runtimeloader.fixture.FixtureMainKt")
-    executableNames.put("mingwX64", "fixture.exe")
+    executableNames.set(mapOf("mingwX64" to "fixture.exe"))
 }
 
 kotlin {

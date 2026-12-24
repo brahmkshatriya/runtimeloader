@@ -1,10 +1,11 @@
-@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+@file:OptIn(ExperimentalForeignApi::class)
 
 package dev.brahmkshatriya.runtimeloader
 
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CFunction
 import kotlinx.cinterop.COpaquePointer
+import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.invoke
 import kotlinx.cinterop.memScoped
@@ -178,11 +179,13 @@ public actual object RuntimeCodeLoader {
         onLoaded: (LoadedCode) -> Unit,
         onError: (Throwable) -> Unit,
     ) {
-        try {
-            onLoaded(NativeRuntimeLoader.load(path))
+        val loaded = try {
+            NativeRuntimeLoader.load(path)
         } catch (failure: Throwable) {
             onError(failure)
+            return
         }
+        onLoaded(loaded)
     }
 }
 

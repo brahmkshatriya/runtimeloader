@@ -5,7 +5,7 @@ import org.gradle.api.Project
 import org.gradle.util.GradleVersion
 import org.jetbrains.kotlin.gradle.plugin.getKotlinPluginVersion
 
-internal const val RUNTIME_LOADER_SUPPORTED_KOTLIN_VERSION: String = "2.4.20"
+internal const val RUNTIME_LOADER_SUPPORTED_KOTLIN_VERSION: String = "2.5.0"
 private val minimumGradleVersion = GradleVersion.version("9.6")
 private val nextUnsupportedGradleMajor = GradleVersion.version("10.0")
 

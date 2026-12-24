@@ -30,10 +30,14 @@ group = releaseProperty("group")
 version = releaseProperty("version")
 description = projectDescription
 
+kotlin {
+    jvmToolchain(21)
+}
+
 dependencies {
-    // Runtime Loader intentionally supports one KGP/Kotlin/Native toolchain in the 0.1.x line.
+    // Runtime Loader intentionally supports one KGP/Kotlin/Native toolchain in the 0.2.x line.
     // Do not publish KGP as a transitive plugin dependency: consumers own their Kotlin plugin.
-    compileOnly("org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.20")
+    compileOnly("org.jetbrains.kotlin:kotlin-gradle-plugin:2.5.0")
     implementation("org.ow2.asm:asm:9.9")
     implementation("org.ow2.asm:asm-tree:9.9")
     implementation(localGroovy())

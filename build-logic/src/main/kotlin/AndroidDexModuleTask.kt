@@ -42,7 +42,7 @@ abstract class AndroidDexModuleTask : DefaultTask() {
     @TaskAction
     fun dex() {
         val sdk = androidSdkDirectory(rootDirectory.get().asFile)
-        val d8 = newestVersionedTool(File(sdk, "build-tools"), "d8")
+        val d8 = newestD8Tool(File(sdk, "build-tools"))
         val androidJar = newestAndroidJar(File(sdk, "platforms"))
         val output = outputJar.get().asFile
         output.parentFile.mkdirs()
@@ -80,13 +80,13 @@ private fun androidSdkDirectory(root: File): File {
     throw GradleException("Android SDK not found. Set ANDROID_SDK_ROOT/ANDROID_HOME or sdk.dir in local.properties")
 }
 
-private fun newestVersionedTool(parent: File, name: String): File {
+private fun newestD8Tool(parent: File): File {
     val candidates = parent.listFiles().orEmpty()
         .filter(File::isDirectory)
-        .map { it to File(it, name) }
-        .filter { (_, tool) -> tool.isFile && tool.canExecute() }
-    return candidates.maxWithOrNull(compareBy<Pair<File, File>> { versionKey(it.first.name) })?.second
-        ?: throw GradleException("Android build-tools/$name not found under $parent")
+        .map { it to File(it, "d8") }
+        .filter { it.second.isFile && it.second.canExecute() }
+    return candidates.maxWithOrNull(compareBy { versionKey(it.first.name) })?.second
+        ?: throw GradleException("Android build-tools/d8 not found under $parent")
 }
 
 private fun newestAndroidJar(platforms: File): File = platforms.listFiles().orEmpty()

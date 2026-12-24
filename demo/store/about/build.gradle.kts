@@ -36,7 +36,6 @@ runtimeLoaderModule {
             projects.demo.apps.jvm,
             projects.demo.apps.linux,
             projects.demo.apps.linuxArm64,
-            projects.demo.apps.macosX64,
             projects.demo.apps.macosArm64,
             projects.demo.apps.ios,
             projects.demo.apps.windows,
@@ -54,55 +53,53 @@ kotlin {
     }
     android {
         namespace = "dev.brahmkshatriya.runtimeloader.extensions.about"
-        compileSdk = 37
+        compileSdk {
+            version = release(37) {
+                minorApiLevel = 2
+            }
+        }
         minSdk = 24
     }
     linuxX64()
     linuxArm64()
     mingwX64()
-    macosX64()
     macosArm64()
     iosArm64()
 
     sourceSets {
         commonMain.dependencies {
             implementation(projects.demo.client)
-            implementation(compose.foundation)
-            implementation(compose.material3)
+            implementation("dev.brahmkshatriya.compose.foundation:foundation:1.14.0-alpha01")
+            implementation("dev.brahmkshatriya.compose.material3:material3:1.14.0-alpha01")
         }
         linuxX64Main.dependencies {
             compileOnly(projects.runtimeLoader)
-            implementation("dev.brahmkshatriya.compose.foundation:foundation:1.13.0-alpha05")
-            implementation("dev.brahmkshatriya.compose.material3:material3:1.13.0-alpha05")
+            implementation("dev.brahmkshatriya.compose.foundation:foundation:1.14.0-alpha01")
+            implementation("dev.brahmkshatriya.compose.material3:material3:1.14.0-alpha01")
         }
         linuxArm64Main.dependencies {
             compileOnly(projects.runtimeLoader)
-            implementation("dev.brahmkshatriya.compose.foundation:foundation:1.13.0-alpha05")
-            implementation("dev.brahmkshatriya.compose.material3:material3:1.13.0-alpha05")
+            implementation("dev.brahmkshatriya.compose.foundation:foundation:1.14.0-alpha01")
+            implementation("dev.brahmkshatriya.compose.material3:material3:1.14.0-alpha01")
         }
         mingwX64Main.dependencies {
             compileOnly(projects.runtimeLoader)
-            implementation("dev.brahmkshatriya.compose.foundation:foundation:1.13.0-alpha05")
-            implementation("dev.brahmkshatriya.compose.material3:material3:1.13.0-alpha05")
-        }
-        macosX64Main.dependencies {
-            compileOnly(projects.runtimeLoader)
-            implementation("dev.brahmkshatriya.compose.foundation:foundation:1.13.0-alpha05")
-            implementation("dev.brahmkshatriya.compose.material3:material3:1.13.0-alpha05")
+            implementation("dev.brahmkshatriya.compose.foundation:foundation:1.14.0-alpha01")
+            implementation("dev.brahmkshatriya.compose.material3:material3:1.14.0-alpha01")
         }
         macosArm64Main.dependencies {
             compileOnly(projects.runtimeLoader)
-            implementation("dev.brahmkshatriya.compose.foundation:foundation:1.13.0-alpha05")
-            implementation("dev.brahmkshatriya.compose.material3:material3:1.13.0-alpha05")
+            implementation("dev.brahmkshatriya.compose.foundation:foundation:1.14.0-alpha01")
+            implementation("dev.brahmkshatriya.compose.material3:material3:1.14.0-alpha01")
         }
         iosArm64Main.dependencies {
             compileOnly(projects.runtimeLoader)
         }
         wasmJsMain.dependencies {
-            implementation(compose.ui)
+            implementation("org.jetbrains.compose.ui:ui:1.14.0-alpha01")
         }
         androidMain.dependencies {
-            implementation(compose.ui)
+            implementation("org.jetbrains.compose.ui:ui:1.14.0-alpha01")
         }
     }
 }

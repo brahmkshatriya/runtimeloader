@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0
+
+Kotlin 2.5.0 toolchain upgrade, open-world host SDK mode, and release-mode binary optimization.
+
+- Upgrade the supported Kotlin/Native toolchain to Kotlin `2.5.0`, AGP `9.5.3`, and Compose `1.14.0-alpha01` (dropping `macosX64`, which Kotlin `2.5.0` no longer supports).
+- Add open-world Native host mode (`openWorld`, `openWorldExportLibraries`, `openWorldExportSymbolFilters`, `openWorldExcludeSymbols`) and `StandaloneNativeModulePipeline` so external repositories can compile and link compatible Native modules against a host SDK (`host-sdk.properties`).
+- Add `releaseMode` for Native host and module builds (`-Xbinary=smallBinary=true`, `--icf=safe`/`-O2`, and symbol-table stripping preserving `.dynsym`).
+- Guard `loadCode` and `loadVerifiedCode` against double-resumption resource leaks with atomic one-shot resumption.
+
 ## 0.1.3
 
 Release-fixture compatibility fix.

@@ -46,6 +46,21 @@ abstract class BuildNativeRuntimeLoaderTask : DefaultTask() {
     abstract val target: Property<String>
 
     @get:Input
+    abstract val openWorld: Property<Boolean>
+
+    @get:Input
+    abstract val releaseMode: Property<Boolean>
+
+    @get:Input
+    abstract val openWorldExportLibraries: ListProperty<String>
+
+    @get:Input
+    abstract val openWorldExportSymbolFilters: ListProperty<String>
+
+    @get:Input
+    abstract val openWorldExcludeSymbols: ListProperty<String>
+
+    @get:Input
     abstract val entryPoint: Property<String>
 
     @get:Input
@@ -70,6 +85,10 @@ abstract class BuildNativeRuntimeLoaderTask : DefaultTask() {
     @get:OutputDirectory
     abstract val outputDirectory: DirectoryProperty
 
+    init {
+        notCompatibleWithConfigurationCache("Resolves deferred Kotlin/Native KLIB caches on demand")
+    }
+
     @TaskAction
     fun buildNativeRuntimeLoader() {
         logger.lifecycle("[runtime-loader] building ${moduleDescriptors.get().size} module(s) from Gradle-resolved KLIB inputs")
@@ -84,11 +103,27 @@ abstract class BuildNativeRuntimeLoaderTask : DefaultTask() {
             if (parts.size != 2) throw GradleException("Invalid internal Native dependency version evidence: $encoded")
             requestedVersions.getOrPut(parts[0]) { linkedSetOf() }.add(parts[1])
         }
+        val symbolFilters = linkedMapOf<String, MutableList<String>>()
+        openWorldExportSymbolFilters.get().forEach { encoded ->
+            val tab = encoded.indexOf('\t')
+            if (tab > 0) {
+                val lib = encoded.substring(0, tab)
+                val filter = encoded.substring(tab + 1)
+                symbolFilters.getOrPut(lib) { mutableListOf() }.add(filter)
+            }
+        }
         val pipeline = NativeRuntimeLoaderPipeline(
             rootDirectory = rootDirectory.get().asFile,
             workDirectory = workDirectory.get().asFile,
             outputDirectory = outputDirectory.get().asFile,
             target = target.get(),
+            openWorld = openWorld.get(),
+            releaseMode = releaseMode.get(),
+            exportPolicy = OpenWorldExportPolicy(
+                libraries = openWorldExportLibraries.get(),
+                symbolFilters = symbolFilters,
+                excludeSymbols = openWorldExcludeSymbols.get(),
+            ),
             hostLibraries = hostLibraries.files.toList(),
             hostKlib = hostKlib.singleFileChecked("host KLIB"),
             modules = inputs,

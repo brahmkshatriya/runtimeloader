@@ -26,6 +26,9 @@ public object AndroidRuntimeLoader {
     ): AndroidLoadedCode {
         val file = File(path).canonicalFile
         if (!file.isFile) throw RuntimeLoaderException("Android code artifact not found: $file")
+        if (file.canWrite()) {
+            file.setReadOnly()
+        }
         File(optimizedDirectory).mkdirs()
         return AndroidLoadedCode(
             path = file.absolutePath,
@@ -40,11 +43,13 @@ public actual object RuntimeCodeLoader {
         onLoaded: (LoadedCode) -> Unit,
         onError: (Throwable) -> Unit,
     ) {
-        try {
-            onLoaded(AndroidRuntimeLoader.load(path))
+        val loaded = try {
+            AndroidRuntimeLoader.load(path)
         } catch (failure: Throwable) {
             onError(failure)
+            return
         }
+        onLoaded(loaded)
     }
 }
 

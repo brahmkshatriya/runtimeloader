@@ -5,7 +5,11 @@ plugins {
 
 android {
     namespace = "dev.brahmkshatriya.runtimeloader.demo"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "dev.brahmkshatriya.runtimeloader.demo"
@@ -41,6 +45,7 @@ val androidExtensionStoreZip = extensionStoreProject.layout.buildDirectory.file(
 )
 
 val prepareExtensionStoreAsset = tasks.register<Copy>("prepareExtensionStoreAsset") {
+    description = "Stages the Android extension store ZIP into generated app assets."
     dependsOn("${extensionStoreProject.path}:packageExternalExtensionStoreAndroid")
     from(androidExtensionStoreZip) {
         rename { "demo-extension-store.zip" }

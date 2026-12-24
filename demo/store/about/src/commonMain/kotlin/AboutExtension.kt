@@ -16,8 +16,9 @@ import dev.brahmkshatriya.runtimeloader.demo.diagnosticMode
 import dev.brahmkshatriya.runtimeloader.demo.pluginRenderCount
 import dev.brahmkshatriya.runtimeloader.demo.sharedCounter
 
+@Suppress("unused")
 @ExtensionEntry
-public class AboutExtension : Plugin {
+class AboutExtension : Plugin {
     override fun increment() {
         sharedCounter += 10
         println("about extension: sharedCounter is now $sharedCounter")

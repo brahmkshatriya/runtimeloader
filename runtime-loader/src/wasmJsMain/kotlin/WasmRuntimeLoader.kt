@@ -1,12 +1,14 @@
-@file:OptIn(kotlin.js.ExperimentalWasmJsInterop::class)
+@file:OptIn(ExperimentalWasmJsInterop::class)
 
 package dev.brahmkshatriya.runtimeloader
 
+import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.JsAny
 import kotlin.js.Promise
 import kotlin.js.JsReference
 import kotlin.js.get
 
+@Suppress("unused")
 private fun dynamicImport(path: String): Promise<JsAny> = js("import(path)")
 
 @JsFun("(module, name) => module[name]()")
@@ -33,15 +35,16 @@ public actual object RuntimeCodeLoader {
         onLoaded: (LoadedCode) -> Unit,
         onError: (Throwable) -> Unit,
     ) {
-        dynamicImport(path)
-            .then { module ->
+        dynamicImport(path).then<JsAny?>(
+            onFulfilled = { module ->
                 onLoaded(WasmLoadedCode(path, module))
                 null
-            }
-            .catch { reason ->
+            },
+            onRejected = { reason ->
                 onError(RuntimeLoaderException("Dynamic import failed for $path: $reason"))
                 null
-            }
+            },
+        )
     }
 }
 

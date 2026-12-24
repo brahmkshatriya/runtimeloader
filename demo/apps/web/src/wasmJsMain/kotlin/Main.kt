@@ -1,4 +1,4 @@
-@file:OptIn(kotlin.js.ExperimentalJsExport::class, kotlin.js.ExperimentalWasmJsInterop::class)
+@file:OptIn(ExperimentalJsExport::class, ExperimentalWasmJsInterop::class)
 
 package dev.brahmkshatriya.runtimeloader.demo
 
@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -18,12 +20,13 @@ import dev.brahmkshatriya.runtimeloader.RuntimeCodeLoader
 import dev.brahmkshatriya.runtimeloader.WasmLoadedCode
 import dev.brahmkshatriya.runtimeloader.createEntry
 import kotlin.JsFun
+import kotlin.js.ExperimentalJsExport
+import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.JsAny
 import kotlin.js.JsExport
 import kotlin.js.JsReference
 import kotlin.js.Promise
 import kotlin.js.get
-import kotlin.js.unsafeCast
 
 private class WebOpenedExtension(
     val metadata: StoreExtension,
@@ -31,6 +34,12 @@ private class WebOpenedExtension(
     private val code: WasmLoadedCode,
 ) {
     fun close() = code.close()
+}
+
+private class BrowserStoreLifecycle {
+    var fetchGeneration: Long = 0L
+    var openGeneration: Long = 0L
+    var disposed: Boolean = false
 }
 
 @JsFun("(value) => { globalThis.runtimeLoaderResult = value; }")
@@ -99,7 +108,7 @@ private external fun callExtensionExport(module: JsAny, name: String): JsReferen
 private fun WasmLoadedCode.resolveDemoExtension(): Plugin = createEntry()
 
 @JsExport
-public fun runRuntimeLoadedModule(path: String) {
+fun runRuntimeLoadedModule(path: String) {
     sharedCounter = 0
     RuntimeCodeLoader.load(
         path = path,
@@ -125,7 +134,7 @@ public fun runRuntimeLoadedModule(path: String) {
 }
 
 @JsExport
-public fun runBrowserRuntimeLoadedModule(path: String) {
+fun runBrowserRuntimeLoadedModule(path: String) {
     sharedCounter = 0
     pluginRenderCount = 0
     diagnosticMode = true
@@ -135,15 +144,7 @@ public fun runBrowserRuntimeLoadedModule(path: String) {
         onLoaded = { code ->
             val plugin = (code as WasmLoadedCode).resolveDemoExtension()
             ComposeViewport {
-                MaterialTheme {
-                    Surface(modifier = Modifier.fillMaxSize()) {
-                        PluginHost(plugin)
-                        SideEffect {
-                            check(pluginRenderCount > 0)
-                            setRuntimeLoaderResult("COMPOSE_PASS")
-                        }
-                    }
-                }
+                BrowserPluginHost(plugin)
             }
         },
         onError = { failure ->
@@ -154,72 +155,169 @@ public fun runBrowserRuntimeLoadedModule(path: String) {
 }
 
 @JsExport
-public fun runBrowserExtensionStore(path: String) {
+fun runBrowserExtensionStore(path: String) {
     sharedCounter = 0
     pluginRenderCount = 0
     diagnosticMode = true
     setRuntimeLoaderResult("STORE_LOADING")
 
     ComposeViewport {
-        var store by remember { mutableStateOf<ExternalExtensionStore?>(null) }
-        var opened by remember { mutableStateOf<WebOpenedExtension?>(null) }
-        var error by remember { mutableStateOf<String?>(null) }
+        BrowserExtensionStoreHost(path)
+    }
+}
 
-        LaunchedEffect(path) {
-            fetchBinary(path)
-                .then { raw ->
-                    try {
-                        val parsed = ExternalExtensionStore.fromZip(binaryStringToBytes(jsString(raw)))
-                        store = parsed
-                        val entries = parsed.extensionsFor("web")
-                        check(entries.isNotEmpty()) { "External store has no Web extensions" }
-                        println("store: loaded ${entries.size} Web extension metadata entries from $path")
-                        setRuntimeLoaderResult("STORE_READY")
-                        if (browserAutoOpen()) {
-                            openWebExtension(parsed, entries.first()) { opened = it }
-                        }
-                    } catch (failure: Throwable) {
-                        error = failure.message ?: failure.toString()
-                        setRuntimeLoaderResult("FAIL: $error")
-                    }
-                    null
-                }
-                .catch { reason ->
-                    error = jsString(reason)
-                    setRuntimeLoaderResult("FAIL: $error")
-                    null
-                }
+@Composable
+private fun BrowserPluginHost(plugin: Plugin) {
+    MaterialTheme {
+        Surface(modifier = Modifier.fillMaxSize()) {
+            PluginHost(plugin)
+            SideEffect {
+                check(pluginRenderCount > 0)
+                setRuntimeLoaderResult("COMPOSE_PASS")
+            }
         }
+    }
+}
 
-        MaterialTheme {
-            Surface(modifier = Modifier.fillMaxSize()) {
-                val failure = error
-                val current = opened
-                val currentStore = store
-                when {
-                    failure != null -> Text("Extension store failed: $failure")
-                    current != null -> {
-                        ExtensionContentPage(
-                            extension = current.metadata,
-                            plugin = current.plugin,
-                            onBack = {
-                                current.close()
-                                opened = null
-                            },
-                        )
-                        SideEffect {
-                            if (pluginRenderCount > 0) setRuntimeLoaderResult("STORE_COMPOSE_PASS")
-                        }
-                    }
-                    currentStore != null -> ExtensionStorePage(
-                        extensions = currentStore.extensionsFor("web"),
-                        onOpen = { metadata ->
-                            opened?.close()
-                            openWebExtension(currentStore, metadata) { opened = it }
-                        },
-                    )
-                    else -> Text("Loading external extension store…")
+@Composable
+private fun BrowserExtensionStoreHost(path: String) {
+    val lifecycle = remember { BrowserStoreLifecycle() }
+    var store by remember { mutableStateOf<ExternalExtensionStore?>(null) }
+    var opened by remember { mutableStateOf<WebOpenedExtension?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun requestOpenWebExtension(targetStore: ExternalExtensionStore, metadata: StoreExtension) {
+        val openGeneration = ++lifecycle.openGeneration
+        opened?.close()
+        opened = null
+        openWebExtension(
+            store = targetStore,
+            metadata = metadata,
+            onOpened = { extension ->
+                if (lifecycle.disposed || openGeneration != lifecycle.openGeneration) {
+                    extension.close()
+                } else {
+                    opened?.close()
+                    opened = extension
                 }
+            },
+            onError = { failure ->
+                if (!lifecycle.disposed && openGeneration == lifecycle.openGeneration) {
+                    val message = failure.message ?: failure.toString()
+                    error = message
+                    setRuntimeLoaderResult("FAIL: $message")
+                }
+            },
+        )
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            lifecycle.disposed = true
+            lifecycle.fetchGeneration++
+            lifecycle.openGeneration++
+            opened?.close()
+            opened = null
+        }
+    }
+
+    LaunchedEffect(path) {
+        val fetchGeneration = ++lifecycle.fetchGeneration
+        lifecycle.openGeneration++
+        opened?.close()
+        opened = null
+        store = null
+        error = null
+
+        fetchExtensionStoreZip(
+            path = path,
+            isActive = { !lifecycle.disposed && fetchGeneration == lifecycle.fetchGeneration },
+            onLoaded = { parsed, entries ->
+                store = parsed
+                if (browserAutoOpen()) {
+                    requestOpenWebExtension(parsed, entries.first())
+                }
+            },
+            onError = { message ->
+                error = message
+            },
+        )
+    }
+
+    BrowserExtensionStoreContent(
+        error = error,
+        opened = opened,
+        store = store,
+        onOpen = ::requestOpenWebExtension,
+        onBack = { current ->
+            lifecycle.openGeneration++
+            current.close()
+            opened = null
+        },
+    )
+}
+
+private fun fetchExtensionStoreZip(
+    path: String,
+    isActive: () -> Boolean,
+    onLoaded: (ExternalExtensionStore, List<StoreExtension>) -> Unit,
+    onError: (String) -> Unit,
+) {
+    fetchBinary(path).then<JsAny?>(
+        onFulfilled = { raw ->
+            if (!isActive()) return@then null
+            try {
+                val parsed = ExternalExtensionStore.fromZip(binaryStringToBytes(jsString(raw)))
+                val entries = parsed.extensionsFor("web")
+                check(entries.isNotEmpty()) { "External store has no Web extensions" }
+                println("store: loaded ${entries.size} Web extension metadata entries from $path")
+                setRuntimeLoaderResult("STORE_READY")
+                onLoaded(parsed, entries)
+            } catch (failure: Throwable) {
+                val message = failure.message ?: failure.toString()
+                onError(message)
+                setRuntimeLoaderResult("FAIL: $message")
+            }
+            null
+        },
+        onRejected = { reason ->
+            if (isActive()) {
+                val message = jsString(reason)
+                onError(message)
+                setRuntimeLoaderResult("FAIL: $message")
+            }
+            null
+        },
+    )
+}
+
+@Composable
+private fun BrowserExtensionStoreContent(
+    error: String?,
+    opened: WebOpenedExtension?,
+    store: ExternalExtensionStore?,
+    onOpen: (ExternalExtensionStore, StoreExtension) -> Unit,
+    onBack: (WebOpenedExtension) -> Unit,
+) {
+    MaterialTheme {
+        Surface(modifier = Modifier.fillMaxSize()) {
+            when {
+                error != null -> Text("Extension store failed: $error")
+                opened != null -> {
+                    ExtensionContentPage(
+                        extension = opened.metadata,
+                        plugin = opened.plugin,
+                        onBack = { onBack(opened) },
+                    )
+                    SideEffect {
+                        if (pluginRenderCount > 0) setRuntimeLoaderResult("STORE_COMPOSE_PASS")
+                    }
+                }
+                store != null -> ExtensionStorePage(
+                    extensions = store.extensionsFor("web"),
+                    onOpen = { metadata -> onOpen(store, metadata) },
+                )
+                else -> Text("Loading external extension store…")
             }
         }
     }
@@ -229,6 +327,10 @@ private fun openWebExtension(
     store: ExternalExtensionStore,
     metadata: StoreExtension,
     onOpened: (WebOpenedExtension) -> Unit,
+    onError: (Throwable) -> Unit = { failure ->
+        setRuntimeLoaderResult("FAIL: ${failure.message}")
+        throw failure
+    },
 ) {
     val artifact = metadata.artifactFor("web")
     val importPath = artifact.resources.first { it.endsWith(".import-object.mjs") }
@@ -245,14 +347,17 @@ private fun openWebExtension(
         path = moduleUrl,
         onLoaded = { code ->
             val loaded = code as WasmLoadedCode
-            val instance = loaded.createEntry<Plugin>()
+            val instance = try {
+                loaded.createEntry<Plugin>()
+            } catch (failure: Throwable) {
+                loaded.close()
+                onError(failure)
+                return@load
+            }
             println("store: opened '${metadata.name}' from ${artifact.path}")
             onOpened(WebOpenedExtension(metadata, instance, loaded))
         },
-        onError = { failure ->
-            setRuntimeLoaderResult("FAIL: ${failure.message}")
-            throw failure
-        },
+        onError = onError,
     )
 }
 
@@ -263,7 +368,7 @@ private fun bytesToBinaryString(bytes: ByteArray): String = buildString(bytes.si
     bytes.forEach { byte -> append((byte.toInt() and 0xff).toChar()) }
 }
 
-public fun main() {
+fun main() {
     if (!isBrowser()) return
     val storePath = browserStorePath()
     if (storePath.isNotEmpty()) {

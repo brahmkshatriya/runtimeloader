@@ -53,6 +53,7 @@ internal class WindowsPeRuntimeLoaderBackend(
         hostExecutable: File?,
         linkDirectories: List<File>,
         log: (String) -> Unit,
+        releaseMode: Boolean,
     ): File {
         val host = hostExecutable
             ?: throw GradleException("Windows module linking requires the already-linked host executable")
@@ -146,6 +147,7 @@ internal class WindowsPeRuntimeLoaderBackend(
         hybridCache: File,
         moduleLibraries: List<File>,
         log: (String) -> Unit,
+        exportPolicy: OpenWorldExportPolicy,
     ) {
         // MinGW platform/cinterop static caches contain wrappers for APIs that are present in the
         // MSVC headers used to build the KLIBs but are not linkable from the GNU CRT. Linking those
@@ -174,49 +176,16 @@ internal class WindowsPeRuntimeLoaderBackend(
         var keptSections = 0
         nativeLibraries.forEach { name ->
             val archive = cacheArchive(staticCache, name, target) ?: return@forEach
-            val objectInfo = parseArchive(name, archive)
-            try {
-                val seeds = requestedCacheAbiSymbols.filter { it in objectInfo.symbolSections }
-                if (seeds.isNotEmpty()) {
-                    val symbolsBySection = objectInfo.symbolSections.entries
-                        .groupBy({ it.value }, { it.key })
-                    val unwindSectionsByTarget = linkedMapOf<String, MutableSet<String>>()
-                    objectInfo.relocations.forEach { (section, targets) ->
-                        if (!section.startsWith(".pdata") && !section.startsWith(".xdata")) return@forEach
-                        targets.forEach { target ->
-                            unwindSectionsByTarget.getOrPut(target) { linkedSetOf() }.add(section)
-                        }
-                    }
-                    val pendingSections = ArrayDeque<String>()
-
-                    fun includeSection(section: String) {
-                        if (objectInfo.includedSections.add(section)) pendingSections.addLast(section)
-                    }
-
-                    seeds.forEach { seed -> includeSection(objectInfo.symbolSections.getValue(seed)) }
-                    while (pendingSections.isNotEmpty()) {
-                        val section = pendingSections.removeFirst()
-                        objectInfo.relocations[section].orEmpty().forEach { dependency ->
-                            objectInfo.symbolSections[dependency]?.let(::includeSection)
-                        }
-
-                        // PE unwind metadata references the code it describes rather than being
-                        // referenced by the code. Pull those reverse edges into the same closure.
-                        symbolsBySection[section].orEmpty().forEach { symbol ->
-                            unwindSectionsByTarget[symbol].orEmpty().forEach(::includeSection)
-                        }
-                    }
-
-                    val output = supportObjectFor(hybridCache, name)
-                    writeAbiSupportObject(objectInfo, output)
-                    renameSupportObjectRefptrAliases(output, cachedDefinitions, name)
-                    supportObjects++
-                    abiSymbols += seeds.size
-                    keptSections += objectInfo.includedSections.size
-                }
-            } finally {
-                objectInfo.temporaryDirectory.deleteRecursively()
-            }
+            val stats = prepareAbiSupportObject(
+                name = name,
+                archive = archive,
+                hybridCache = hybridCache,
+                requestedCacheAbiSymbols = requestedCacheAbiSymbols,
+                cachedDefinitions = cachedDefinitions,
+            ) ?: return@forEach
+            supportObjects++
+            abiSymbols += stats.abiSymbols
+            keptSections += stats.keptSections
         }
         log(
             "prepared $supportObjects Windows/PE cache ABI support objects with $abiSymbols roots " +
@@ -224,6 +193,67 @@ internal class WindowsPeRuntimeLoaderBackend(
         )
 
         patchMsvcCrtDefinitions(hybridCache, resolved.graph.keys, log)
+    }
+
+    private data class SupportObjectStats(
+        val abiSymbols: Int,
+        val keptSections: Int,
+    )
+
+    private fun prepareAbiSupportObject(
+        name: String,
+        archive: File,
+        hybridCache: File,
+        requestedCacheAbiSymbols: Set<String>,
+        cachedDefinitions: Set<String>,
+    ): SupportObjectStats? {
+        val objectInfo = parseArchive(name, archive)
+        try {
+            val seeds = requestedCacheAbiSymbols.filter { it in objectInfo.symbolSections }
+            if (seeds.isEmpty()) return null
+            val symbolsBySection = objectInfo.symbolSections.entries
+                .groupBy({ it.value }, { it.key })
+            val unwindSectionsByTarget = collectUnwindSections(objectInfo.relocations)
+            val pendingSections = ArrayDeque<String>()
+
+            fun includeSection(section: String) {
+                if (objectInfo.includedSections.add(section)) pendingSections.addLast(section)
+            }
+
+            seeds.forEach { seed -> includeSection(objectInfo.symbolSections.getValue(seed)) }
+            while (pendingSections.isNotEmpty()) {
+                val section = pendingSections.removeFirst()
+                objectInfo.relocations[section].orEmpty().forEach { dependency ->
+                    objectInfo.symbolSections[dependency]?.let(::includeSection)
+                }
+
+                // PE unwind metadata references the code it describes rather than being
+                // referenced by the code. Pull those reverse edges into the same closure.
+                symbolsBySection[section].orEmpty().forEach { symbol ->
+                    unwindSectionsByTarget[symbol].orEmpty().forEach(::includeSection)
+                }
+            }
+
+            val output = supportObjectFor(hybridCache, name)
+            writeAbiSupportObject(objectInfo, output)
+            renameSupportObjectRefptrAliases(output, cachedDefinitions, name)
+            return SupportObjectStats(seeds.size, objectInfo.includedSections.size)
+        } finally {
+            objectInfo.temporaryDirectory.deleteRecursively()
+        }
+    }
+
+    private fun collectUnwindSections(
+        relocations: Map<String, Set<String>>,
+    ): Map<String, MutableSet<String>> {
+        val unwindSectionsByTarget = linkedMapOf<String, MutableSet<String>>()
+        for ((key, value) in relocations) {
+            if (!key.startsWith(".pdata") && !key.startsWith(".xdata")) continue
+            value.forEach { target ->
+                unwindSectionsByTarget.getOrPut(target) { linkedSetOf() }.add(key)
+            }
+        }
+        return unwindSectionsByTarget
     }
 
     override fun linkHost(
@@ -238,6 +268,7 @@ internal class WindowsPeRuntimeLoaderBackend(
         linkDirectories: List<File>,
         linkerOptions: List<String>,
         log: (String) -> Unit,
+        releaseMode: Boolean,
     ): File {
         output.parentFile.mkdirs()
         output.delete()
@@ -289,27 +320,31 @@ internal class WindowsPeRuntimeLoaderBackend(
         )
         runCommand(command)
 
-        val moduleImports = moduleLibraries.flatMapTo(linkedSetOf()) { undefinedSymbols(it) }
-        val discoverySymbols = definedSymbols(output)
+        val openWorld = moduleLibraries.isEmpty()
+        val moduleImports = if (openWorld) emptySet() else moduleLibraries.flatMapTo(linkedSetOf()) { undefinedSymbols(it) }
         // --gc-sections can discard host symbols referenced only by dynamic modules. Include pure
         // cache and bridge-object definitions as export candidates; the final .def roots exactly
-        // the subset imported by extension DLLs.
+        // the subset imported by extension DLLs (or prioritized ABI exports in open-world mode).
         val hostDefinitionKinds = definedSymbolKinds(output).toMutableMap()
         order.asSequence()
             .filterNot(::isNativeInteropCache)
             .mapNotNull { name -> cacheArchive(hybridCache, name, target) }
             .forEach { archive ->
-                definedSymbolKinds(archive).forEach { (symbol, kind) ->
-                    hostDefinitionKinds.putIfAbsent(symbol, kind)
+                for ((key, value) in definedSymbolKinds(archive)) {
+                    hostDefinitionKinds.putIfAbsent(key, value)
                 }
             }
         supportObjects.forEach { objectFile ->
-            definedSymbolKinds(objectFile).forEach { (symbol, kind) ->
-                hostDefinitionKinds.putIfAbsent(symbol, kind)
+            for ((key, value) in definedSymbolKinds(objectFile)) {
+                hostDefinitionKinds.putIfAbsent(key, value)
             }
         }
         val hostDefinitions = hostDefinitionKinds.keys
-        val requiredExports = moduleImports.filterTo(sortedSetOf()) { it in hostDefinitions }
+        val requiredExports = if (openWorld) {
+            selectOpenWorldPeExports(hostDefinitions)
+        } else {
+            moduleImports.filterTo(sortedSetOf()) { it in hostDefinitions }
+        }
         val exportDefinition = File(output.parentFile, "${output.nameWithoutExtension}.runtime-loader.def")
         exportDefinition.writeText(buildString {
             appendLine("EXPORTS")
@@ -438,8 +473,6 @@ internal class WindowsPeRuntimeLoaderBackend(
         name.startsWith("org.jetbrains.kotlin.native.platform.") || "-cinterop-" in name
 
     private class ParsedCoffObject(
-        val libraryName: String,
-        val sourceArchive: File,
         val sourceObject: File,
         val temporaryDirectory: File,
         val symbolSections: Map<String, String>,
@@ -483,41 +516,12 @@ internal class WindowsPeRuntimeLoaderBackend(
                     }
                     line.startsWith("RELOCATION RECORDS FOR [") -> {
                         inSymbols = false
-                        relocationSection = line.substringAfter('[').substringBeforeLast("]:" )
+                        relocationSection = line.substringAfter('[').substringBeforeLast("]:")
                     }
-                    inSymbols && line.startsWith("[") && "](sec" in line -> {
-                        val sectionStart = line.indexOf("](sec") + 5
-                        val sectionEnd = line.indexOf(')', sectionStart)
-                        if (sectionEnd <= sectionStart) return@forEach
-                        val sectionNumber = line.substring(sectionStart, sectionEnd).trim().toIntOrNull()
-                            ?: return@forEach
-                        if (sectionNumber <= 0) return@forEach
-                        val symbol = line.substringAfterLast(' ').trim()
-                        if (symbol.isEmpty()) return@forEach
-                        if (symbol.startsWith('.')) {
-                            sectionNames.putIfAbsent(sectionNumber, symbol)
-                            pendingSymbols.remove(sectionNumber).orEmpty().forEach { pending ->
-                                symbolSections.putIfAbsent(pending, symbol)
-                            }
-                        }
-                        val sectionName = sectionNames[sectionNumber]
-                        if (sectionName != null) {
-                            symbolSections.putIfAbsent(symbol, sectionName)
-                        } else {
-                            pendingSymbols.getOrPut(sectionNumber) { mutableListOf() }.add(symbol)
-                        }
-                    }
-                    relocationSection != null && line.isNotEmpty() && line.first().isDigit() -> {
-                        val parts = line.split(Regex("\\s+"), limit = 3)
-                        if (parts.size == 3 && parts[0].all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) {
-                            val target = parts[2]
-                                .substringBefore("+0x")
-                                .substringBefore("-0x")
-                            if (target.isNotBlank()) {
-                                relocations.getOrPut(relocationSection!!) { linkedSetOf() }.add(target)
-                            }
-                        }
-                    }
+                    inSymbols && line.startsWith("[") && "](sec" in line ->
+                        parseObjdumpSymbolLine(line, sectionNames, pendingSymbols, symbolSections)
+                    relocationSection != null && line.isNotEmpty() && line.first().isDigit() ->
+                        parseObjdumpRelocationLine(line, relocationSection!!, relocations)
                 }
             }
         }
@@ -527,13 +531,53 @@ internal class WindowsPeRuntimeLoaderBackend(
             throw GradleException("llvm-objdump failed for Kotlin/Native cache $libraryName with exit $exitCode")
         }
         return ParsedCoffObject(
-            libraryName = libraryName,
-            sourceArchive = archive,
             sourceObject = objectFile,
             temporaryDirectory = temporary,
             symbolSections = symbolSections,
             relocations = relocations,
         )
+    }
+
+    private fun parseObjdumpSymbolLine(
+        line: String,
+        sectionNames: MutableMap<Int, String>,
+        pendingSymbols: MutableMap<Int, MutableList<String>>,
+        symbolSections: MutableMap<String, String>,
+    ) {
+        val sectionStart = line.indexOf("](sec") + 5
+        val sectionEnd = line.indexOf(')', sectionStart)
+        if (sectionEnd <= sectionStart) return
+        val sectionNumber = line.substring(sectionStart, sectionEnd).trim().toIntOrNull() ?: return
+        if (sectionNumber <= 0) return
+        val symbol = line.substringAfterLast(' ').trim()
+        if (symbol.isEmpty()) return
+        if (symbol.startsWith('.')) {
+            sectionNames.putIfAbsent(sectionNumber, symbol)
+            pendingSymbols.remove(sectionNumber).orEmpty().forEach { pending ->
+                symbolSections.putIfAbsent(pending, symbol)
+            }
+        }
+        val sectionName = sectionNames[sectionNumber]
+        if (sectionName != null) {
+            symbolSections.putIfAbsent(symbol, sectionName)
+        } else {
+            pendingSymbols.getOrPut(sectionNumber) { mutableListOf() }.add(symbol)
+        }
+    }
+
+    private fun parseObjdumpRelocationLine(
+        line: String,
+        relocationSection: String,
+        relocations: MutableMap<String, MutableSet<String>>,
+    ) {
+        val parts = line.split(Regex("\\s+"), limit = 3)
+        if (parts.size != 3 || !parts[0].all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) return
+        val target = parts[2]
+            .substringBefore("+0x")
+            .substringBefore("-0x")
+        if (target.isNotBlank()) {
+            relocations.getOrPut(relocationSection) { linkedSetOf() }.add(target)
+        }
     }
 
     private fun supportObjectDirectory(hybridCache: File): File =
@@ -832,6 +876,26 @@ internal class WindowsPeRuntimeLoaderBackend(
                     "os.arch='${System.getProperty("os.arch")}'"
             )
         }
+    }
+
+    private fun selectOpenWorldPeExports(hostDefinitions: Set<String>): Set<String> {
+        val maxPeExports = 65_000
+        val candidates = hostDefinitions.asSequence()
+            .filterNot { it.startsWith("_Konan_init_") || '"' in it }
+            .filter { sym ->
+                sym.startsWith("kfun:") ||
+                    sym.startsWith("kclass:") ||
+                    sym.startsWith("ktype:") ||
+                    sym.startsWith("kobjref:") ||
+                    sym.startsWith("kref:") ||
+                    sym.startsWith("kprop:") ||
+                    sym.startsWith("knifunptr_") ||
+                    sym.startsWith("Konan_") ||
+                    sym.startsWith("Kotlin_")
+            }
+            .sorted()
+            .toList()
+        return candidates.take(maxPeExports).toSortedSet()
     }
 
     private fun cString(value: String): String =

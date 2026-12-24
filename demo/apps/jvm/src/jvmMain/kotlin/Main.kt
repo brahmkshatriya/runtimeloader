@@ -3,6 +3,7 @@ package dev.brahmkshatriya.runtimeloader.demo
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -19,6 +20,7 @@ import kotlinx.coroutines.delay
 import java.io.File
 import java.nio.file.Files
 import kotlin.system.exitProcess
+import kotlin.time.Duration.Companion.milliseconds
 
 
 private class JvmOpenedExtension(
@@ -33,7 +35,7 @@ private class JvmOpenedExtension(
     }
 }
 
-public fun main(args: Array<String>) {
+fun main(args: Array<String>) {
     val inputPath = args.firstOrNull() ?: error("Pass the module JAR or external store ZIP path as the first argument")
     val options = args.drop(1).toSet()
     sharedCounter = 0
@@ -82,7 +84,7 @@ private fun runExternalStore(storePath: String, options: Set<String>) {
                     }
                 }
                 LaunchedEffect(Unit) {
-                    delay(500)
+                    delay(500.milliseconds)
                     check(pluginRenderCount > 0) { "Runtime-loaded store composable never entered the host composition" }
                     println("PASS: JVM external-store extension opened on a Compose detail page")
                     opened.close()
@@ -96,32 +98,40 @@ private fun runExternalStore(storePath: String, options: Set<String>) {
 
     application {
         Window(onCloseRequest = ::exitApplication, title = "External Extension Store — JVM") {
-            var opened by remember { mutableStateOf<JvmOpenedExtension?>(null) }
-            DisposableEffect(Unit) {
-                onDispose { opened?.close() }
-            }
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    val current = opened
-                    if (current == null) {
-                        ExtensionStorePage(
-                            extensions = extensions,
-                            onOpen = { metadata ->
-                                opened?.close()
-                                opened = openJvmExtension(store, metadata)
-                            },
-                        )
-                    } else {
-                        ExtensionContentPage(
-                            extension = current.metadata,
-                            plugin = current.plugin,
-                            onBack = {
-                                current.close()
-                                opened = null
-                            },
-                        )
-                    }
-                }
+            JvmStoreContent(store = store, extensions = extensions)
+        }
+    }
+}
+
+@Composable
+private fun JvmStoreContent(
+    store: ExternalExtensionStore,
+    extensions: List<StoreExtension>,
+) {
+    var opened by remember { mutableStateOf<JvmOpenedExtension?>(null) }
+    DisposableEffect(Unit) {
+        onDispose { opened?.close() }
+    }
+    MaterialTheme {
+        Surface(modifier = Modifier.fillMaxSize()) {
+            val current = opened
+            if (current == null) {
+                ExtensionStorePage(
+                    extensions = extensions,
+                    onOpen = { metadata ->
+                        opened?.close()
+                        opened = openJvmExtension(store, metadata)
+                    },
+                )
+            } else {
+                ExtensionContentPage(
+                    extension = current.metadata,
+                    plugin = current.plugin,
+                    onBack = {
+                        current.close()
+                        opened = null
+                    },
+                )
             }
         }
     }
@@ -172,7 +182,7 @@ private fun runDirectModule(loaded: JvmLoadedCode, options: Set<String>) {
             }
             if (diagnosticMode) {
                 LaunchedEffect(Unit) {
-                    delay(500)
+                    delay(500.milliseconds)
                     check(pluginRenderCount > 0)
                     println("PASS: runtime-loaded JVM code entered the host Compose composition")
                     loaded.close()

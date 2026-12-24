@@ -66,4 +66,41 @@ abstract class RuntimeLoaderHostExtension @Inject constructor(objects: ObjectFac
         objects.mapProperty(String::class.java, List::class.java as Class<List<String>>).convention(emptyMap())
 
     val verifyTimeoutSeconds: Property<Double> = objects.property(Double::class.java).convention(8.0)
+
+    /**
+     * When `true`, allows building a Native host without in-tree `runtimeLoaderModule` projects,
+     * exporting the host Kotlin/Compose ABI and writing `host-sdk.properties` so separately built
+     * external repositories can compile and link compatible Native modules against this host.
+     */
+    val openWorld: Property<Boolean> = objects.property(Boolean::class.java).convention(false)
+
+    /**
+     * When `true`, builds Kotlin/Native static caches and host/module binaries without `-g` debug
+     * info, with `-Xbinary=smallBinary=true` (enabling `-O1` cache codegen), `--icf=safe`/`-O2`
+     * linking, and ELF symbol-table stripping (preserving `.dynsym` for dynamic loading).
+     */
+    val releaseMode: Property<Boolean> = objects.property(Boolean::class.java).convention(false)
+
+    /**
+     * Optional allowlist of KLIB unique names (exact match or trailing `*` prefix match) whose
+     * symbols are exported in [openWorld] mode. When empty, all non-cinterop libraries are exported.
+     */
+    val openWorldExportLibraries: ListProperty<String> =
+        objects.listProperty(String::class.java).convention(emptyList())
+
+    /**
+     * Optional per-library symbol substring filters (keyed by KLIB unique name). When configured
+     * for a library, only symbols containing at least one filter string are exported in [openWorld]
+     * mode, allowing `--gc-sections` to prune unused app-internal code from that library.
+     */
+    @Suppress("UNCHECKED_CAST")
+    val openWorldExportSymbolFilters: MapProperty<String, List<String>> =
+        objects.mapProperty(String::class.java, List::class.java as Class<List<String>>).convention(emptyMap())
+
+    /**
+     * Optional symbol substrings excluded from [openWorld] exports (e.g., internal Compose packages
+     * that external modules never call directly).
+     */
+    val openWorldExcludeSymbols: ListProperty<String> =
+        objects.listProperty(String::class.java).convention(emptyList())
 }

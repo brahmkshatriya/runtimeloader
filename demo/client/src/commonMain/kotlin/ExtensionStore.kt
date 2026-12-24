@@ -27,19 +27,19 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
-public data class StoreAuthor(
+data class StoreAuthor(
     val name: String,
     val avatar: String?,
     val link: String?,
 )
 
-public data class StoreArtifact(
+data class StoreArtifact(
     val path: String,
     val entry: String,
     val resources: List<String>,
 )
 
-public data class StoreExtension(
+data class StoreExtension(
     val id: String,
     val type: String,
     val capabilities: List<String>,
@@ -52,22 +52,22 @@ public data class StoreExtension(
     val supportedPlatforms: List<String>,
     val artifacts: Map<String, StoreArtifact>,
 ) {
-    public fun artifactFor(platform: String): StoreArtifact =
+    fun artifactFor(platform: String): StoreArtifact =
         artifacts[platform] ?: error("Extension '$id' has no artifact for '$platform'")
 }
 
-public class ExternalExtensionStore private constructor(
+class ExternalExtensionStore private constructor(
     private val files: Map<String, ByteArray>,
-    public val extensions: List<StoreExtension>,
+    val extensions: List<StoreExtension>,
 ) {
-    public fun file(path: String): ByteArray =
+    fun file(path: String): ByteArray =
         files[path] ?: error("Extension store is missing '$path'")
 
-    public fun extensionsFor(platform: String): List<StoreExtension> =
+    fun extensionsFor(platform: String): List<StoreExtension> =
         extensions.filter { platform in it.supportedPlatforms && platform in it.artifacts }
 
-    public companion object {
-        public fun fromZip(bytes: ByteArray): ExternalExtensionStore {
+    companion object {
+        fun fromZip(bytes: ByteArray): ExternalExtensionStore {
             val files = StoredZipReader.read(bytes)
             val catalog = files["catalog.json"] ?: error("Extension store ZIP is missing catalog.json")
             return ExternalExtensionStore(files, parseCatalog(catalog.decodeToString()))
@@ -149,8 +149,8 @@ private fun parseCatalog(text: String): List<StoreExtension> {
             },
             updateUrl = obj.requiredString("updateUrl"),
             supportedPlatforms = obj.requiredArray("supportedPlatforms").strings(),
-            artifacts = obj.requiredObject("artifacts").mapValues { (_, value) ->
-                val artifact = value.jsonObject
+            artifacts = obj.requiredObject("artifacts").mapValues { entry ->
+                val artifact = entry.value.jsonObject
                 StoreArtifact(
                     path = artifact.requiredString("path"),
                     entry = artifact.requiredString("entry"),
@@ -178,7 +178,7 @@ private fun JsonObject.requiredObject(name: String): JsonObject =
 private fun JsonArray.strings(): List<String> = map { it.jsonPrimitive.content }
 
 @Composable
-public fun ExtensionStorePage(
+fun ExtensionStorePage(
     extensions: List<StoreExtension>,
     onOpen: (StoreExtension) -> Unit,
     modifier: Modifier = Modifier,
@@ -210,7 +210,7 @@ public fun ExtensionStorePage(
 }
 
 @Composable
-public fun ExtensionContentPage(
+fun ExtensionContentPage(
     extension: StoreExtension,
     plugin: Plugin,
     onBack: () -> Unit,

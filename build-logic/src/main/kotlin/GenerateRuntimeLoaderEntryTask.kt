@@ -11,13 +11,6 @@ import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.TaskAction
 import java.io.File
 
-internal const val RUNTIME_LOADER_GENERATED_ENTRY_CLASS =
-    "dev.brahmkshatriya.runtimeloader.generated.RuntimeLoaderGeneratedEntry"
-internal const val RUNTIME_LOADER_WASM_ENTRY = "runtimeExtensionCreate"
-internal const val RUNTIME_LOADER_NATIVE_ENTRY =
-    "kfun:dev.brahmkshatriya.runtimeloader.generated#runtimeExtensionCreate(){}" +
-        "kotlinx.cinterop.CPointer<out|kotlinx.cinterop.CPointed>"
-
 @CacheableTask
 abstract class GenerateRuntimeLoaderEntryTask : DefaultTask() {
     @get:Input

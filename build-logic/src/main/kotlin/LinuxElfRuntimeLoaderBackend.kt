@@ -6,6 +6,10 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.Properties
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 internal class LinuxElfRuntimeLoaderBackend(
     override val target: String,
@@ -32,6 +36,7 @@ internal class LinuxElfRuntimeLoaderBackend(
         hostExecutable: File?,
         linkDirectories: List<File>,
         log: (String) -> Unit,
+        releaseMode: Boolean,
     ): File {
         val toolchain = linuxToolchain()
         val clang = toolchain.clang.absolutePath
@@ -61,13 +66,15 @@ internal class LinuxElfRuntimeLoaderBackend(
             """.trimIndent() + "\n"
         )
         log("generated ELF module-init bootstrap for ${module.name}")
+        val optFlags = if (releaseMode) listOf("-O2") else listOf("-O0", "-g")
         runCommand(
-            listOf(clang) + toolchain.compilerArgs + listOf(
-                "-fPIC", "-O0", "-g", "-pthread", "-c",
+            listOf(clang) + toolchain.compilerArgs + listOf("-fPIC") + optFlags + listOf(
+                "-pthread", "-c",
                 bootstrapSource.absolutePath, "-o", objectFile.absolutePath,
             )
         )
         output.delete()
+        val linkOptFlags = if (releaseMode) listOf("-Wl,--icf=safe", "-Wl,-O2") else emptyList()
         runCommand(
             listOf(clang) + toolchain.compilerArgs + listOf(
                 "-shared", "-o", output.absolutePath,
@@ -75,10 +82,14 @@ internal class LinuxElfRuntimeLoaderBackend(
                 "-Wl,--whole-archive", moduleArchive.absolutePath,
                 "-Wl,--no-whole-archive",
                 "-Wl,--allow-shlib-undefined",
+            ) + linkOptFlags + listOf(
                 "-pthread",
                 "-fuse-ld=${toolchain.linker.absolutePath}",
             )
         )
+        if (releaseMode) {
+            stripElf(output, "--strip-unneeded", log)
+        }
         return output
     }
 
@@ -113,12 +124,17 @@ internal class LinuxElfRuntimeLoaderBackend(
         hybridCache: File,
         moduleLibraries: List<File>,
         log: (String) -> Unit,
+        exportPolicy: OpenWorldExportPolicy,
     ) {
         val ar = requireTool("ar")
-        log("creating Linux/ELF host cache view for ${moduleLibraries.size} module(s)")
+        val openWorld = moduleLibraries.isEmpty()
+        log(
+            if (openWorld) "creating open-world Linux/ELF host cache view"
+            else "creating Linux/ELF host cache view for ${moduleLibraries.size} module(s)"
+        )
         hardlinkCopyTree(staticCache, hybridCache)
 
-        val imports = moduleLibraries.flatMapTo(linkedSetOf(), ::rawModuleImports)
+        val imports = if (openWorld) emptySet() else moduleLibraries.flatMapTo(linkedSetOf(), ::rawModuleImports)
         val implementationSymbols = resolved.implementation.flatMapTo(linkedSetOf()) { name ->
             cacheArchive(staticCache, name)?.let(::rawDefinedSymbols).orEmpty()
         }
@@ -138,12 +154,19 @@ internal class LinuxElfRuntimeLoaderBackend(
                     val obj = File(temp, member)
                     if (!obj.exists()) return@memberLoop
                     val defined = rawDefinedSymbols(obj)
-                    val makeDefault = (defined intersect imports).toSet()
                     val makeWeak = if (name in resolved.compatibility) {
                         (defined intersect implementationSymbols)
                             .filterNot { it.startsWith("_Konan_init_") }
                             .toSet()
                     } else emptySet()
+                    val makeDefault = computeHostExportSymbols(
+                        name = name,
+                        openWorld = openWorld,
+                        defined = defined,
+                        makeWeak = makeWeak,
+                        imports = imports,
+                        exportPolicy = exportPolicy,
+                    )
                     if (makeDefault.isEmpty() && makeWeak.isEmpty()) return@memberLoop
 
                     patchElfObjectSymbols(obj, makeDefault, makeWeak)
@@ -188,13 +211,17 @@ internal class LinuxElfRuntimeLoaderBackend(
         linkDirectories: List<File>,
         linkerOptions: List<String>,
         log: (String) -> Unit,
+        releaseMode: Boolean,
     ): File {
         output.parentFile.mkdirs()
         output.delete()
-        val command = mutableListOf(
-            konanc.absolutePath,
-            "-g",
-            "-enable-assertions",
+        val command = mutableListOf(konanc.absolutePath)
+        if (releaseMode) {
+            command += "-Xbinary=smallBinary=true"
+        } else {
+            command += listOf("-g", "-enable-assertions")
+        }
+        command += listOf(
             "-entry", entryPoint,
             "-nostdlib",
             "-produce", "program",
@@ -204,21 +231,249 @@ internal class LinuxElfRuntimeLoaderBackend(
             "-linker-option", "-Wl,--export-dynamic",
             "-output", output.absolutePath,
         )
+        if (releaseMode) {
+            command += listOf(
+                "-linker-option", "-Wl,--gc-sections",
+                "-linker-option", "-Wl,--icf=safe",
+                "-linker-option", "-Wl,-O2",
+            )
+        }
         linkDirectories.forEach { directory ->
             command += listOf("-linker-option", "-L${directory.absolutePath}")
         }
         linkerOptions.forEach { option -> command += listOf("-linker-option", option) }
         order.forEach { name ->
             val item = graph.getValue(name)
-            command += listOf("-library", item.path.absolutePath)
+            val linkLibrary = sanitizedHostLibrary(hybridCache, item.path)
+            command += listOf("-library", linkLibrary.absolutePath)
             if (cacheArchive(hybridCache, name) != null) {
-                command += "-Xcached-library=${item.path.absolutePath},${cacheDir(hybridCache, name).absolutePath}"
+                command += "-Xcached-library=${linkLibrary.absolutePath},${cacheDir(hybridCache, name).absolutePath}"
             }
         }
         log("linking Linux/ELF host executable with a process-visible Kotlin ABI")
-        runCommand(command)
+        if (moduleLibraries.isEmpty()) {
+            linkOpenWorldHost(command, hybridCache, log)
+        } else {
+            runCommand(command)
+        }
+        if (releaseMode) {
+            stripElf(output, "--strip-all", log)
+        }
         return output
     }
+
+    private fun stripElf(binary: File, modeFlag: String, log: (String) -> Unit) {
+        val stripTool = runCatching { requireTool("strip") }.getOrNull() ?: return
+        val before = binary.length()
+        runCommand(listOf(stripTool, modeFlag, binary.absolutePath))
+        val after = binary.length()
+        log("stripped ${binary.name} ($modeFlag): ${before / 1024} KiB -> ${after / 1024} KiB")
+    }
+
+    private fun linkOpenWorldHost(
+        command: List<String>,
+        hybridCache: File,
+        log: (String) -> Unit,
+    ) {
+        val demoted = linkedSetOf<String>()
+        repeat(4) { attempt ->
+            val result = runCommand(command, capture = true, check = false)
+            if (result.exitCode == 0) {
+                if (result.output.isNotBlank()) print(result.output)
+                return
+            }
+            val candidates = parseUnlinkedExportReferences(result.output, hybridCache)
+                .mapValues { (_, symbols) -> symbols.filterTo(linkedSetOf()) { it !in demoted } }
+                .filterValues { it.isNotEmpty() }
+            if (candidates.isEmpty() || attempt == 3) {
+                if (result.output.isNotBlank()) print(result.output)
+                throw GradleException("Command failed (${result.exitCode}): ${command.joinToString(" ")}")
+            }
+            val demotedCount = demoteArchiveExports(candidates)
+            candidates.values.forEach { demoted += it }
+            if (demotedCount == 0) {
+                if (result.output.isNotBlank()) print(result.output)
+                throw GradleException("Command failed (${result.exitCode}): ${command.joinToString(" ")}")
+            }
+            val preview = candidates.values.flatten().take(5).joinToString()
+            log("demoted $demotedCount open-world export(s) referencing unlinked native symbols: $preview")
+        }
+    }
+
+    private fun parseUnlinkedExportReferences(
+        linkerOutput: String,
+        hybridCache: File,
+    ): Map<File, MutableSet<String>> {
+        val cacheRoot = hybridCache.canonicalFile.toPath()
+        val pattern = Regex(""">>>\s+\S+:\((.+)\) in archive (.+)$""")
+        val byArchive = linkedMapOf<File, MutableSet<String>>()
+        for (line in linkerOutput.lineSequence()) {
+            val match = pattern.find(line.trim()) ?: continue
+            val symbol = match.groupValues[1].trim()
+            val archive = File(match.groupValues[2].trim()).canonicalFile
+            if (symbol.isEmpty() || !archive.isFile) continue
+            if (!archive.toPath().startsWith(cacheRoot)) continue
+            byArchive.getOrPut(archive) { linkedSetOf() }.add(symbol)
+        }
+        return byArchive
+    }
+
+    private fun demoteArchiveExports(candidates: Map<File, Set<String>>): Int {
+        val ar = requireTool("ar")
+        var totalChanged = 0
+        for ((archive, symbols) in candidates) {
+            totalChanged += demoteSingleArchiveExports(ar, archive, symbols)
+        }
+        return totalChanged
+    }
+
+    private fun demoteSingleArchiveExports(ar: String, archive: File, symbols: Set<String>): Int {
+        val temp = Files.createTempDirectory("runtime-loader-demote-").toFile()
+        try {
+            val members = runCommand(listOf(ar, "t", archive.absolutePath), capture = true)
+                .output.lineSequence().filter { it.isNotBlank() }.toList()
+            runCommand(listOf(ar, "x", archive.absolutePath), cwd = temp)
+            var changedCount = 0
+            for (member in members) {
+                val obj = File(temp, member)
+                if (!obj.isFile) continue
+                val closure = expandReverseCallerClosure(obj, symbols)
+                if (patchElfObjectSymbols(obj, emptySet(), emptySet(), makeHidden = closure)) {
+                    changedCount += closure.size
+                }
+            }
+            if (changedCount > 0) {
+                val rebuilt = File(temp, "runtime-loader-rebuilt.a")
+                runCommand(listOf(ar, "rcs", rebuilt.absolutePath) + members, cwd = temp)
+                rebuilt.copyTo(archive, overwrite = true)
+            }
+            return changedCount
+        } finally {
+            temp.deleteRecursively()
+        }
+    }
+
+    private fun expandReverseCallerClosure(objectFile: File, seeds: Set<String>): Set<String> {
+        val readelf = runCatching { requireTool("readelf") }.getOrNull() ?: return seeds
+        val result = runCommand(listOf(readelf, "-rW", objectFile.absolutePath), capture = true, check = false)
+        if (result.exitCode != 0) return seeds
+        val callersByTarget = parseRelocationCallers(result.output)
+        val closure = linkedSetOf<String>()
+        val queue = ArrayDeque<String>()
+        for (seed in seeds) {
+            if (closure.add(seed)) queue.addLast(seed)
+        }
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            for (caller in callersByTarget[current].orEmpty()) {
+                if (closure.add(caller)) queue.addLast(caller)
+            }
+        }
+        return closure
+    }
+
+    private fun parseRelocationCallers(readelfOutput: String): Map<String, MutableSet<String>> {
+        val headerRegex = Regex("""Relocation section '\.rela\.(?:text|rodata|data\.rel\.ro)\.(.+)'""")
+        val callers = hashMapOf<String, MutableSet<String>>()
+        var currentCaller: String? = null
+        for (line in readelfOutput.lineSequence()) {
+            if (line.startsWith("Relocation section ")) {
+                currentCaller = headerRegex.find(line)?.groupValues?.get(1)
+                continue
+            }
+            val caller = currentCaller ?: continue
+            val parts = line.trim().split(Regex("\\s+"), limit = 6)
+            if (parts.size < 5) continue
+            val target = stripSectionPrefix(parts[4])
+            if (target.isNotEmpty()) {
+                callers.getOrPut(target) { linkedSetOf() }.add(caller)
+            }
+        }
+        return callers
+    }
+
+    private fun stripSectionPrefix(symbolOrSection: String): String = when {
+        symbolOrSection.startsWith(".text.") -> symbolOrSection.removePrefix(".text.")
+        symbolOrSection.startsWith(".rodata.") -> symbolOrSection.removePrefix(".rodata.")
+        symbolOrSection.startsWith(".data.rel.ro.") -> symbolOrSection.removePrefix(".data.rel.ro.")
+        else -> symbolOrSection
+    }
+
+    /**
+     * Some native cinterop KLIBs (such as Compose Native's SDL3 interop) pass `--exclude-libs=ALL`
+     * in their KLIB manifest `linkerOpts`, which suppresses exporting symbols from all static
+     * archives — including every Kotlin/Native static cache `.a` archive — breaking `-Wl,--export-dynamic`.
+     * Strip `--exclude-libs=ALL` in a private manifest-only copy under `hybridCache` without mutating
+     * Gradle/Maven caches.
+     */
+    private fun sanitizedHostLibrary(hybridCache: File, source: File): File {
+        if (!source.isFile || !source.name.endsWith(".klib")) return source
+        val originalManifest = runCatching {
+            ZipFile(source).use { zip ->
+                val entry = zip.getEntry("default/manifest") ?: return source
+                zip.getInputStream(entry).readBytes().decodeToString()
+            }
+        }.getOrNull() ?: return source
+        if ("--exclude-libs" !in originalManifest) return source
+
+        val destDir = File(hybridCache, "runtime-loader-klibs").apply { mkdirs() }
+        val destination = File(destDir, source.name)
+        val sourceStamp = "${source.length()}:${source.lastModified()}"
+        val stampFile = File(destDir, "${source.name}.stamp")
+        if (destination.isFile && stampFile.isFile && stampFile.readText() == sourceStamp) {
+            return destination
+        }
+
+        val tempFile = File(destDir, "${source.name}.tmp").apply { delete() }
+        copyKlibWithoutExcludeLibs(source, tempFile)
+        destination.delete()
+        if (!tempFile.renameTo(destination)) {
+            tempFile.copyTo(destination, overwrite = true)
+            tempFile.delete()
+        }
+        stampFile.writeText(sourceStamp)
+        return destination
+    }
+
+    private fun copyKlibWithoutExcludeLibs(source: File, tempFile: File) {
+        ZipFile(source).use { input ->
+            ZipOutputStream(tempFile.outputStream().buffered()).use { output ->
+                val entries = input.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    output.putNextEntry(ZipEntry(entry.name).apply { time = entry.time })
+                    val bytes = input.getInputStream(entry).use { it.readBytes() }
+                    val written = if (entry.name == "default/manifest") stripExcludeLibs(bytes) else bytes
+                    output.write(written)
+                    output.closeEntry()
+                }
+            }
+        }
+    }
+
+    private fun stripExcludeLibs(bytes: ByteArray): ByteArray = bytes.decodeToString()
+        .replace("--exclude-libs\\=ALL", "")
+        .replace("--exclude-libs=ALL", "")
+        .replace("-Wl,--exclude-libs,ALL", "")
+        .encodeToByteArray()
+
+    private fun computeHostExportSymbols(
+        name: String,
+        openWorld: Boolean,
+        defined: Set<String>,
+        makeWeak: Set<String>,
+        imports: Set<String>,
+        exportPolicy: OpenWorldExportPolicy,
+    ): Set<String> = when {
+        openWorld && (isNativeInteropCache(name) || !exportPolicy.includesLibrary(name)) -> emptySet()
+        openWorld -> defined.filterNotTo(linkedSetOf()) {
+            it.startsWith("_Konan_init_") || it in makeWeak || !exportPolicy.includesSymbol(name, it)
+        }
+        else -> (defined intersect imports).toSet()
+    }
+
+    private fun isNativeInteropCache(name: String): Boolean =
+        name.startsWith("org.jetbrains.kotlin.native.platform.") || "-cinterop-" in name
 
     private fun rawDefinedFunctionSymbols(objectFile: File): Set<String> {
         val output = runCommand(
@@ -265,8 +520,9 @@ internal class LinuxElfRuntimeLoaderBackend(
         objectFile: File,
         makeDefault: Set<String>,
         makeWeak: Set<String>,
-    ) {
-        if (makeDefault.isEmpty() && makeWeak.isEmpty()) return
+        makeHidden: Set<String> = emptySet(),
+    ): Boolean {
+        if (makeDefault.isEmpty() && makeWeak.isEmpty() && makeHidden.isEmpty()) return false
         val bytes = objectFile.readBytes()
         if (bytes.size < ELF64_HEADER_SIZE ||
             bytes[0] != 0x7f.toByte() || bytes[1] != 'E'.code.toByte() ||
@@ -326,7 +582,7 @@ internal class LinuxElfRuntimeLoaderBackend(
             repeat(symbolCount.toInt()) symbolLoop@{ symbolIndex ->
                 val symbolOffset = symbolsOffset + (symbolIndex * symbolEntrySize).toInt()
                 val stringIndex = buffer.getInt(symbolOffset + ELF64_ST_NAME).toLong() and 0xffffffffL
-                if (stringIndex <= 0 || stringIndex >= stringsSize) return@symbolLoop
+                if (stringIndex !in 1 until stringsSize) return@symbolLoop
                 val name = elfString(bytes, stringsOffset + stringIndex.toInt(), stringsOffset + stringsSize.toInt())
                 if (name.isEmpty()) return@symbolLoop
 
@@ -334,6 +590,15 @@ internal class LinuxElfRuntimeLoaderBackend(
                     val otherOffset = symbolOffset + ELF64_ST_OTHER
                     val other = bytes[otherOffset].toInt() and 0xff
                     val updated = other and ELF_ST_VISIBILITY_MASK.inv()
+                    if (updated != other) {
+                        bytes[otherOffset] = updated.toByte()
+                        changed = true
+                    }
+                }
+                if (name in makeHidden) {
+                    val otherOffset = symbolOffset + ELF64_ST_OTHER
+                    val other = bytes[otherOffset].toInt() and 0xff
+                    val updated = (other and ELF_ST_VISIBILITY_MASK.inv()) or STV_HIDDEN
                     if (updated != other) {
                         bytes[otherOffset] = updated.toByte()
                         changed = true
@@ -350,6 +615,7 @@ internal class LinuxElfRuntimeLoaderBackend(
             }
         }
         if (changed) objectFile.writeBytes(bytes)
+        return changed
     }
 
     private fun Long.checkedOffset(label: String, objectFile: File): Int {
@@ -372,7 +638,7 @@ internal class LinuxElfRuntimeLoaderBackend(
     )
 
     private fun linuxToolchain(): LinuxToolchain {
-        val properties = java.util.Properties().apply {
+        val properties = Properties().apply {
             File(konanHome, "konan/konan.properties").inputStream().use(::load)
         }
         val llvmName = properties.getProperty("llvm.linux_x64.user")
@@ -452,6 +718,7 @@ internal class LinuxElfRuntimeLoaderBackend(
         const val SHT_DYNSYM = 11
         const val STB_GLOBAL = 1
         const val STB_WEAK = 2
+        const val STV_HIDDEN = 2
         const val ELF_ST_VISIBILITY_MASK = 0x03
     }
 }

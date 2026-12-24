@@ -17,6 +17,7 @@ public class DemoAuthorSpec internal constructor(
     public var link: String? = null
 }
 
+@Suppress("unused")
 public class DemoCapabilitiesSpec internal constructor() {
     internal val values: LinkedHashSet<String> = linkedSetOf()
 

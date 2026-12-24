@@ -1,12 +1,12 @@
 import java.util.Properties
 
 plugins {
-    kotlin("multiplatform") version "2.4.20" apply false
-    kotlin("plugin.compose") version "2.4.20" apply false
-    id("com.android.application") version "9.4.0" apply false
-    id("com.android.kotlin.multiplatform.library") version "9.4.0" apply false
-    id("org.jetbrains.compose") version "1.13.0-alpha01" apply false
-    id("dev.brahmkshatriya.compose") version "1.13.0-alpha05" apply false
+    kotlin("multiplatform") version "2.5.0" apply false
+    kotlin("plugin.compose") version "2.5.0" apply false
+    id("com.android.application") version "9.5.3" apply false
+    id("com.android.kotlin.multiplatform.library") version "9.5.3" apply false
+    id("org.jetbrains.compose") version "1.14.0-alpha01" apply false
+    id("dev.brahmkshatriya.compose") version "1.14.0-alpha01" apply false
     id("com.vanniktech.maven.publish") version "0.37.0" apply false
 }
 

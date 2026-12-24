@@ -2,6 +2,34 @@ package dev.brahmkshatriya.runtimeloader.gradle
 
 import java.io.File
 
+internal data class OpenWorldExportPolicy(
+    val libraries: List<String> = emptyList(),
+    val symbolFilters: Map<String, List<String>> = emptyMap(),
+    val excludeSymbols: List<String> = emptyList(),
+) {
+    fun includesLibrary(klibUniqueName: String): Boolean {
+        if (libraries.isEmpty()) return true
+        return libraries.any { pattern ->
+            if (pattern.endsWith("*")) {
+                klibUniqueName.startsWith(pattern.dropLast(1))
+            } else {
+                klibUniqueName == pattern
+            }
+        }
+    }
+
+    fun includesSymbol(klibUniqueName: String, symbol: String): Boolean {
+        if (excludeSymbols.any { it in symbol }) return false
+        val filters = symbolFilters[klibUniqueName] ?: return true
+        if (filters.isEmpty()) return true
+        return filters.any { it in symbol }
+    }
+
+    companion object {
+        val All: OpenWorldExportPolicy = OpenWorldExportPolicy()
+    }
+}
+
 internal interface NativeRuntimeLoaderBackend {
     val target: String
     val sharedLibraryExtension: String
@@ -19,6 +47,7 @@ internal interface NativeRuntimeLoaderBackend {
         hostExecutable: File?,
         linkDirectories: List<File>,
         log: (String) -> Unit,
+        releaseMode: Boolean = false,
     ): File
 
     fun prepareHostCaches(
@@ -27,6 +56,7 @@ internal interface NativeRuntimeLoaderBackend {
         hybridCache: File,
         moduleLibraries: List<File>,
         log: (String) -> Unit,
+        exportPolicy: OpenWorldExportPolicy = OpenWorldExportPolicy.All,
     )
 
     fun linkHost(
@@ -41,6 +71,7 @@ internal interface NativeRuntimeLoaderBackend {
         linkDirectories: List<File>,
         linkerOptions: List<String>,
         log: (String) -> Unit,
+        releaseMode: Boolean = false,
     ): File
 }
 

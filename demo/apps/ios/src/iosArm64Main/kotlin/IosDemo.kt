@@ -1,4 +1,4 @@
-@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+@file:OptIn(ExperimentalForeignApi::class)
 
 package dev.brahmkshatriya.runtimeloader.demo
 
@@ -6,16 +6,13 @@ import dev.brahmkshatriya.runtimeloader.IosFrameworkRuntimeLoader
 import dev.brahmkshatriya.runtimeloader.IosFrameworkSigningMaterial
 import dev.brahmkshatriya.runtimeloader.RuntimeCodeVerifier
 import dev.brahmkshatriya.runtimeloader.createEntry
-import kotlinx.cinterop.CFunction
-import kotlinx.cinterop.COpaquePointer
-import kotlinx.cinterop.StableRef
-import kotlinx.cinterop.asStableRef
+import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.invoke
-import kotlinx.cinterop.reinterpret
 
 /**
  * Marker retained in the host KLIB. The iOS backend emits this KLIB as RuntimeLoaderDemoHost.framework.
  */
+@Suppress("unused")
 public fun iosRuntimeLoaderHost() = Unit
 
 /**
@@ -25,6 +22,7 @@ public fun iosRuntimeLoaderHost() = Unit
  * the user's own provisioning profile + PKCS#12 identity, dlopens it, and resolves the generated
  * Kotlin entry inside the host runtime. A successful return proves the plugin touched host state.
  */
+@Suppress("unused")
 @Throws(Exception::class)
 public fun verifySignedExtension(
     frameworkPath: String,

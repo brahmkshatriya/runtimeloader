@@ -15,7 +15,7 @@ kotlin {
     sourceSets.jvmMain.dependencies {
         implementation(projects.demo.client)
         implementation(projects.runtimeLoader)
-        implementation(compose.material3)
+        implementation("dev.brahmkshatriya.compose.material3:material3:1.14.0-alpha01")
     }
 }
 

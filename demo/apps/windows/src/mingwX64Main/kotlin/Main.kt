@@ -1,10 +1,11 @@
-@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+@file:OptIn(ExperimentalForeignApi::class)
 
 package dev.brahmkshatriya.runtimeloader.demo
 
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -18,17 +19,13 @@ import dev.brahmkshatriya.runtimeloader.NativeLoadedCode
 import dev.brahmkshatriya.runtimeloader.RuntimeCodeLoader
 import dev.brahmkshatriya.runtimeloader.createEntry
 import kotlinx.cinterop.ByteVar
-import kotlinx.cinterop.CFunction
-import kotlinx.cinterop.COpaquePointer
-import kotlinx.cinterop.StableRef
+import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.allocArray
-import kotlinx.cinterop.asStableRef
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.invoke
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.readBytes
-import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
 import platform.posix.SEEK_END
 import platform.posix.SEEK_SET
@@ -64,7 +61,7 @@ private class NativeOpenedExtension(
     }
 }
 
-public fun main(args: Array<String>) {
+fun main(args: Array<String>) {
     val handlerLaunch = args.isEmpty()
     // The registered desktop handler deliberately starts Windows executables from their
     // containing directory, so keep the no-argument verification paths relative to cwd. This
@@ -154,34 +151,14 @@ private fun runExternalStore(storePath: String, options: Set<String>) {
 
     if ("--store-verify-compose" in options || verifyAll) {
         val opened = openedForCompose ?: extensions.map { openNativeExtension(store, it) }
-        val renderedIds = mutableSetOf<String>()
         pluginRenderCount = 0
         application {
             Window(onCloseRequest = ::exitApplication, title = "Native Extension Store Compose Verification") {
-                var extensionIndex by remember { mutableStateOf(0) }
-                val current = opened[extensionIndex]
-                MaterialTheme {
-                    Surface(modifier = Modifier.fillMaxSize()) {
-                        ExtensionContentPage(current.metadata, current.plugin, onBack = {})
-                        SideEffect {
-                            if (pluginRenderCount > 0 && renderedIds.add(current.metadata.id)) {
-                                reportPass(
-                                    "Native external-store extension '${current.metadata.id}' rendered " +
-                                        "inside the Windows host Compose tree"
-                                )
-                                if (renderedIds.size == opened.size) {
-                                    if (verifyAll) {
-                                        reportPass("Windows Native same-runtime external-store verification completed")
-                                    }
-                                    exitApplication()
-                                } else {
-                                    pluginRenderCount = 0
-                                    extensionIndex += 1
-                                }
-                            }
-                        }
-                    }
-                }
+                WindowsStoreVerifyContent(
+                    opened = opened,
+                    verifyAll = verifyAll,
+                    onVerified = ::exitApplication,
+                )
             }
         }
         opened.forEach(NativeOpenedExtension::close)
@@ -190,32 +167,72 @@ private fun runExternalStore(storePath: String, options: Set<String>) {
 
     application {
         Window(onCloseRequest = ::exitApplication, title = "External Extension Store — Windows Native") {
-            var opened by remember { mutableStateOf<NativeOpenedExtension?>(null) }
-            DisposableEffect(Unit) {
-                onDispose { opened?.close() }
-            }
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    val current = opened
-                    if (current == null) {
-                        ExtensionStorePage(
-                            extensions = extensions,
-                            onOpen = { metadata ->
-                                opened?.close()
-                                opened = openNativeExtension(store, metadata)
-                            },
-                        )
-                    } else {
-                        ExtensionContentPage(
-                            extension = current.metadata,
-                            plugin = current.plugin,
-                            onBack = {
-                                current.close()
-                                opened = null
-                            },
-                        )
+            WindowsStoreBrowserContent(store = store, extensions = extensions)
+        }
+    }
+}
+
+@Composable
+private fun WindowsStoreVerifyContent(
+    opened: List<NativeOpenedExtension>,
+    verifyAll: Boolean,
+    onVerified: () -> Unit,
+) {
+    val renderedIds = remember { mutableSetOf<String>() }
+    var extensionIndex by remember { mutableStateOf(0) }
+    val current = opened[extensionIndex]
+    MaterialTheme {
+        Surface(modifier = Modifier.fillMaxSize()) {
+            ExtensionContentPage(current.metadata, current.plugin, onBack = {})
+            SideEffect {
+                if (pluginRenderCount <= 0 || !renderedIds.add(current.metadata.id)) return@SideEffect
+                reportPass(
+                    "Native external-store extension '${current.metadata.id}' rendered " +
+                        "inside the Windows host Compose tree"
+                )
+                if (renderedIds.size == opened.size) {
+                    if (verifyAll) {
+                        reportPass("Windows Native same-runtime external-store verification completed")
                     }
+                    onVerified()
+                } else {
+                    pluginRenderCount = 0
+                    extensionIndex += 1
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WindowsStoreBrowserContent(
+    store: ExternalExtensionStore,
+    extensions: List<StoreExtension>,
+) {
+    var opened by remember { mutableStateOf<NativeOpenedExtension?>(null) }
+    DisposableEffect(Unit) {
+        onDispose { opened?.close() }
+    }
+    MaterialTheme {
+        Surface(modifier = Modifier.fillMaxSize()) {
+            val current = opened
+            if (current == null) {
+                ExtensionStorePage(
+                    extensions = extensions,
+                    onOpen = { metadata ->
+                        opened?.close()
+                        opened = openNativeExtension(store, metadata)
+                    },
+                )
+            } else {
+                ExtensionContentPage(
+                    extension = current.metadata,
+                    plugin = current.plugin,
+                    onBack = {
+                        current.close()
+                        opened = null
+                    },
+                )
             }
         }
     }

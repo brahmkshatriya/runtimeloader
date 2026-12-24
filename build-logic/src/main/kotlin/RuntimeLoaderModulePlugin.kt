@@ -95,7 +95,7 @@ class RuntimeLoaderModulePlugin : Plugin<Project> {
             }
 
             hostProjects.forEach { host ->
-                val hostProject = project.rootProject.project(host.path)
+                project.rootProject.project(host.path)
                 project.runtimeLoaderBuildRegistry().register(
                     RegisteredRuntimeLoaderModule(
                         id = extension.moduleId.get(),

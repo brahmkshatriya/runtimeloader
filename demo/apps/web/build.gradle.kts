@@ -21,7 +21,7 @@ kotlin {
     sourceSets.wasmJsMain.dependencies {
         implementation(projects.demo.client)
         implementation(projects.runtimeLoader)
-        implementation(compose.ui)
-        implementation(compose.material3)
+        implementation("org.jetbrains.compose.ui:ui:1.14.0-alpha01")
+        implementation("dev.brahmkshatriya.compose.material3:material3:1.14.0-alpha01")
     }
 }

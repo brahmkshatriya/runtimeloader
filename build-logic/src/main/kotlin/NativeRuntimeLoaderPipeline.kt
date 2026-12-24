@@ -8,8 +8,11 @@ import java.util.Properties
 internal class NativeRuntimeLoaderPipeline(
     private val rootDirectory: File,
     private val workDirectory: File,
-    private val outputDirectory: File,
+    outputDirectory: File,
     private val target: String,
+    private val openWorld: Boolean = false,
+    private val releaseMode: Boolean = false,
+    private val exportPolicy: OpenWorldExportPolicy = OpenWorldExportPolicy.All,
     private val hostLibraries: List<File>,
     private val hostKlib: File,
     private val modules: List<ModuleBuildInput>,
@@ -32,7 +35,9 @@ internal class NativeRuntimeLoaderPipeline(
     private lateinit var backend: NativeRuntimeLoaderBackend
 
     fun build(): NativeRuntimeLoaderOutputs {
-        if (modules.isEmpty()) throw GradleException("At least one runtime-loader module must be configured")
+        if (modules.isEmpty() && !openWorld) {
+            throw GradleException("At least one runtime-loader module must be configured")
+        }
         modules.forEach {
             require(it.id.isNotBlank() && '\n' !in it.id && '=' !in it.id) { "Invalid module id: ${it.id}" }
         }
@@ -85,19 +90,19 @@ internal class NativeRuntimeLoaderPipeline(
 
         out.mkdirs()
         val moduleCaches = modules.map { input ->
-            val (module, archive) = buildModuleCache(input.klib, resolved.graph, order)
-            Triple(input, module, archive)
+            buildModuleCache(input, resolved.graph, order)
         }
         val executableFile = File(out, executableName)
-        val linkedModules: List<Triple<ModuleBuildInput, Pair<Klib, File>, File>>
+        val linkedModules: List<LinkedModule>
         val executable: File
         if (backend.requiresHostBeforeModules) {
             backend.prepareHostCaches(
                 resolved = resolved,
                 staticCache = staticCache,
                 hybridCache = hybridCache,
-                moduleLibraries = moduleCaches.map { it.third },
+                moduleLibraries = moduleCaches.map { it.archive },
                 log = log,
+                exportPolicy = exportPolicy,
             )
             executable = backend.linkHost(
                 graph = resolved.graph,
@@ -107,42 +112,46 @@ internal class NativeRuntimeLoaderPipeline(
                 hostKlib = hostKlib,
                 entryPoint = entryPoint,
                 output = executableFile,
-                moduleLibraries = moduleCaches.map { it.third },
+                moduleLibraries = moduleCaches.map { it.archive },
                 linkDirectories = linkDirectories,
                 linkerOptions = linkerOptions,
                 log = log,
+                releaseMode = releaseMode,
             )
-            linkedModules = moduleCaches.map { (input, module, archive) ->
+            linkedModules = moduleCaches.map { cached ->
                 val sharedLibrary = backend.linkModule(
-                    module = module,
-                    moduleArchive = archive,
-                    output = File(out, input.outputName),
+                    module = cached.module,
+                    moduleArchive = cached.archive,
+                    output = File(out, cached.input.outputName),
                     workDirectory = workDirectory,
                     hostExecutable = executable,
                     linkDirectories = linkDirectories,
                     log = log,
+                    releaseMode = releaseMode,
                 )
-                Triple(input, module to archive, sharedLibrary)
+                LinkedModule(cached.input, cached.module, cached.archive, sharedLibrary)
             }
         } else {
-            linkedModules = moduleCaches.map { (input, module, archive) ->
+            linkedModules = moduleCaches.map { cached ->
                 val sharedLibrary = backend.linkModule(
-                    module = module,
-                    moduleArchive = archive,
-                    output = File(out, input.outputName),
+                    module = cached.module,
+                    moduleArchive = cached.archive,
+                    output = File(out, cached.input.outputName),
                     workDirectory = workDirectory,
                     hostExecutable = null,
                     linkDirectories = linkDirectories,
                     log = log,
+                    releaseMode = releaseMode,
                 )
-                Triple(input, module to archive, sharedLibrary)
+                LinkedModule(cached.input, cached.module, cached.archive, sharedLibrary)
             }
             backend.prepareHostCaches(
                 resolved = resolved,
                 staticCache = staticCache,
                 hybridCache = hybridCache,
-                moduleLibraries = linkedModules.map { it.third },
+                moduleLibraries = linkedModules.map { it.sharedLibrary },
                 log = log,
+                exportPolicy = exportPolicy,
             )
             executable = backend.linkHost(
                 graph = resolved.graph,
@@ -152,10 +161,11 @@ internal class NativeRuntimeLoaderPipeline(
                 hostKlib = hostKlib,
                 entryPoint = entryPoint,
                 output = executableFile,
-                moduleLibraries = moduleCaches.map { it.third },
+                moduleLibraries = moduleCaches.map { it.archive },
                 linkDirectories = linkDirectories,
                 linkerOptions = linkerOptions,
                 log = log,
+                releaseMode = releaseMode,
             )
         }
 
@@ -176,25 +186,39 @@ internal class NativeRuntimeLoaderPipeline(
                 "dependencyFingerprint" to dependencyFingerprint,
             ),
         )
+        val hostSdkManifest = File(out, "host-sdk.properties")
+        writeProperties(
+            hostSdkManifest,
+            buildHostSdkProperties(
+                target = target,
+                kotlinVersion = kotlinVersion,
+                konanHome = konanHome,
+                hostAbi = hostAbi,
+                dependencyFingerprint = dependencyFingerprint,
+                staticCache = staticCache,
+                executable = executable,
+                graph = resolved.graph,
+                order = order,
+            ),
+        )
         if (executable.isDirectory && executable.extension == "framework") {
             hostManifest.copyTo(File(executable, hostManifest.name), overwrite = true)
         }
 
-        val artifacts = linkedModules.map { (input, moduleAndArchive, sharedLibrary) ->
-            val (module, archive) = moduleAndArchive
+        val artifacts = linkedModules.map { linked ->
             val moduleFingerprint = sha256Text(
-                "klib=${sha256Path(module.path)}\ncache=${sha256Path(archive)}\n"
+                "klib=${sha256Path(linked.module.path)}\ncache=${sha256Path(linked.archive)}\n"
             )
-            val manifest = if (sharedLibrary.isDirectory) {
-                File(sharedLibrary, sharedLibrary.nameWithoutExtension + ".runtime-loader.properties")
+            val manifest = if (linked.sharedLibrary.isDirectory) {
+                File(linked.sharedLibrary, linked.sharedLibrary.nameWithoutExtension + ".runtime-loader.properties")
             } else {
-                File(sharedLibrary.absolutePath + ".runtime-loader.properties")
+                File(linked.sharedLibrary.absolutePath + ".runtime-loader.properties")
             }
             writeProperties(
                 manifest,
                 linkedMapOf(
                     "formatVersion" to "1",
-                    "moduleId" to input.id,
+                    "moduleId" to linked.input.id,
                     "target" to target,
                     "kotlinVersion" to kotlinVersion,
                     "hostAbi" to hostAbi,
@@ -202,7 +226,7 @@ internal class NativeRuntimeLoaderPipeline(
                     "dependencyFingerprint" to dependencyFingerprint,
                 ),
             )
-            ModuleBuildArtifact(input.id, module, archive, sharedLibrary, manifest)
+            ModuleBuildArtifact(linked.input.id, linked.module, linked.archive, linked.sharedLibrary, manifest)
         }
 
         log("host ABI: $hostAbi")
@@ -229,6 +253,7 @@ internal class NativeRuntimeLoaderPipeline(
                 appendLine("target=$target")
                 appendLine("konanHome=${konanHome.canonicalPath}")
                 appendLine("compilerJar=${sha256Path(compilerJar)}")
+                appendLine("releaseMode=$releaseMode")
                 appendLine("cachePolicy=${if (target == "mingw_x64") "all-build-selective-link-v1" else "all-v1"}")
             }
         )
@@ -236,18 +261,45 @@ internal class NativeRuntimeLoaderPipeline(
 
     private fun dependencyFingerprint(graph: Map<String, Klib>): String = sha256Text(
         buildString {
-            graph.toSortedMap().forEach { (name, klib) ->
-                val archive = cacheArchive(staticCache, name, target)
-                    ?: throw GradleException("Host cache is missing while fingerprinting: $name")
-                append(name)
+            for ((key, value) in graph.toSortedMap()) {
+                val archive = cacheArchive(staticCache, key, target)
+                    ?: throw GradleException("Host cache is missing while fingerprinting: $key")
+                append(key)
                 append('=')
-                append(sha256Path(klib.path))
+                append(sha256Path(value.path))
                 append(':')
                 append(sha256Path(archive))
                 append('\n')
             }
         }
     )
+
+    private fun buildHostSdkProperties(
+        target: String,
+        kotlinVersion: String,
+        konanHome: File,
+        hostAbi: String,
+        dependencyFingerprint: String,
+        staticCache: File,
+        executable: File,
+        graph: Map<String, Klib>,
+        order: List<String>,
+    ): Map<String, String> = linkedMapOf<String, String>().apply {
+        put("formatVersion", "1")
+        put("target", target)
+        put("kotlinVersion", kotlinVersion)
+        put("konanHome", konanHome.canonicalPath)
+        put("hostAbi", hostAbi)
+        put("dependencyFingerprint", dependencyFingerprint)
+        put("staticCacheDir", staticCache.canonicalPath)
+        put("hostExecutable", executable.canonicalPath)
+        put("releaseMode", releaseMode.toString())
+        put("orderCount", order.size.toString())
+        order.forEachIndexed { idx, name ->
+            put("order.$idx", name)
+            put("klib.$idx", graph.getValue(name).path.canonicalPath)
+        }
+    }
 
     private fun writeProperties(file: File, values: Map<String, String>) {
         file.parentFile.mkdirs()
@@ -300,7 +352,7 @@ internal class NativeRuntimeLoaderPipeline(
         throw GradleException("Could not derive Kotlin/Native home from the resolved stdlib KLIB")
     }
 
-    private inner class KlibInspector(private val home: File) {
+    private inner class KlibInspector(home: File) {
         private val klibTool = resolveKonanTool(home, "klib")
         private val cache = mutableMapOf<File, Klib>()
 
@@ -381,10 +433,10 @@ internal class NativeRuntimeLoaderPipeline(
         // KLIB unique name for these empty compatibility shims.
         val versions = (evidence + availableVersions)
             .distinct()
-            .sortedWith(
-                compareByDescending<String> { it in evidence }
-                    .then(naturalVersionComparator.reversed())
-            )
+            .sortedWith { left, right ->
+                val byEvidence = (right in evidence).compareTo(left in evidence)
+                if (byEvidence != 0) byEvidence else naturalVersionComparator.compare(right, left)
+            }
 
         val candidates = mutableListOf<Pair<String, File>>()
         versions.forEach { version ->
@@ -400,6 +452,9 @@ internal class NativeRuntimeLoaderPipeline(
                     }
             }
         }
+        if (candidates.isEmpty()) {
+            candidates += findMavenLocalKlibs(group, artifactModules, suffix, versions, uniqueName)
+        }
         if (candidates.isEmpty() && evidence.isNotEmpty()) {
             resolveMissingKlibs(uniqueName, evidence).forEach { candidate ->
                 runCatching { inspector.info(candidate) }.getOrNull()
@@ -409,6 +464,38 @@ internal class NativeRuntimeLoaderPipeline(
         }
         if (candidates.isEmpty()) return null
         return candidates.maxWithOrNull { a, b -> naturalVersionComparator.compare(a.first, b.first) }!!.second
+    }
+
+    private fun findMavenLocalKlibs(
+        group: String,
+        artifactModules: List<String>,
+        suffix: String,
+        versions: List<String>,
+        uniqueName: String,
+    ): List<Pair<String, File>> {
+        val m2Repo = File(System.getProperty("user.home"), ".m2/repository")
+        val m2GroupDir = File(m2Repo, group.replace('.', '/'))
+        val m2ArtifactDirs = artifactModules.flatMap { artifactModule ->
+            listOf(File(m2GroupDir, "$artifactModule-$suffix"), File(m2GroupDir, artifactModule))
+        }.distinct()
+        val m2Versions = (versions + m2ArtifactDirs.flatMap { dir ->
+            dir.listFiles()?.filter(File::isDirectory)?.map(File::getName).orEmpty()
+        }).distinct()
+        val matched = mutableListOf<Pair<String, File>>()
+        val candidatePairs = m2Versions.asSequence().flatMap { version ->
+            m2ArtifactDirs.asSequence()
+                .map { File(it, version) }
+                .filter(File::isDirectory)
+                .flatMap { it.listFiles().orEmpty().asSequence() }
+                .filter { it.isFile && it.extension == "klib" }
+                .map { version to it }
+        }
+        for ((version, candidate) in candidatePairs) {
+            if (runCatching { inspector.info(candidate) }.getOrNull()?.name == uniqueName) {
+                matched += version to candidate
+            }
+        }
+        return matched
     }
 
     private fun resolveFullGraph(initialPaths: List<File>, moduleCache: File): ResolvedGraph {
@@ -427,33 +514,8 @@ internal class NativeRuntimeLoaderPipeline(
             val evidence = resolvedVersionEvidence
             var added = false
             missing.forEach { name ->
-                val platformPath = File(konanHome, "klib/platform/$target/$name")
-                val info = if (platformPath.exists()) {
-                    inspector.info(platformPath).also { implementation += it.name }
-                } else {
-                    val parentName = cinteropParentUniqueName(name)
-                    val dependerVersions = graph.values.asSequence()
-                        .filter { name in it.depends }
-                        .mapNotNull { cachedMavenVersion(it.path) }
-                        .toSet()
-                    val resolutionEvidence = buildSet {
-                        addAll(evidence[name].orEmpty())
-                        if (parentName != null) {
-                            addAll(evidence[parentName].orEmpty())
-                            graph[parentName]?.path?.let(::cachedMavenVersion)?.let(::add)
-                        }
-                        addAll(dependerVersions)
-                    }
-                    val path = findMavenKlib(name, resolutionEvidence, moduleCache)
-                    if (path == null) {
-                        log(
-                            "deferring Native KLIB $name until more Gradle version evidence is available " +
-                                "(${resolutionEvidence.sortedWith(naturalVersionComparator).joinToString().ifEmpty { "none" }})"
-                        )
-                        return@forEach
-                    }
-                    inspector.info(path).also { compatibility += it.name }
-                }
+                val info = resolveMissingKlib(name, graph, evidence, moduleCache, implementation, compatibility)
+                    ?: return@forEach
                 graph[info.name] = info
                 added = true
             }
@@ -470,8 +532,44 @@ internal class NativeRuntimeLoaderPipeline(
         return ResolvedGraph(graph, implementation, compatibility)
     }
 
+    private fun resolveMissingKlib(
+        name: String,
+        graph: Map<String, Klib>,
+        evidence: Map<String, Set<String>>,
+        moduleCache: File,
+        implementation: MutableSet<String>,
+        compatibility: MutableSet<String>,
+    ): Klib? {
+        val platformPath = File(konanHome, "klib/platform/$target/$name")
+        if (platformPath.exists()) {
+            return inspector.info(platformPath).also { implementation += it.name }
+        }
+        val parentName = cinteropParentUniqueName(name)
+        val dependerVersions = graph.values.asSequence()
+            .filter { name in it.depends }
+            .mapNotNull { cachedMavenVersion(it.path) }
+            .toSet()
+        val resolutionEvidence = buildSet {
+            addAll(evidence[name].orEmpty())
+            if (parentName != null) {
+                addAll(evidence[parentName].orEmpty())
+                graph[parentName]?.path?.let(::cachedMavenVersion)?.let(::add)
+            }
+            addAll(dependerVersions)
+        }
+        val path = findMavenKlib(name, resolutionEvidence, moduleCache)
+        if (path == null) {
+            log(
+                "deferring Native KLIB $name until more Gradle version evidence is available " +
+                    "(${resolutionEvidence.sortedWith(naturalVersionComparator).joinToString().ifEmpty { "none" }})"
+            )
+            return null
+        }
+        return inspector.info(path).also { compatibility += it.name }
+    }
+
     private fun topoOrder(graph: Map<String, Klib>): List<String> {
-        val dependencies = graph.mapValues { (name, item) -> item.depends.toSet() - name }
+        val dependencies = graph.mapValues { (key, value) -> value.depends.toSet() - key }
         val left = graph.keys.toMutableSet()
         val order = mutableListOf<String>()
         while (left.isNotEmpty()) {
@@ -527,7 +625,9 @@ internal class NativeRuntimeLoaderPipeline(
         Properties().apply {
             setProperty("target", target)
             setProperty("compilerCacheIdentity", compilerCacheIdentity)
-            resolved.graph.toSortedMap().forEach { (name, item) -> setProperty("library.$name", item.path.absolutePath) }
+            for ((key, value) in resolved.graph.toSortedMap()) {
+                setProperty("library.$key", value.path.absolutePath)
+            }
             setProperty("implementation", resolved.implementation.sorted().joinToString("|"))
             setProperty("compatibility", resolved.compatibility.sorted().joinToString("|"))
             graphFile.outputStream().use { store(it, "Kotlin/Native runtime-loader cache graph") }
@@ -540,8 +640,7 @@ internal class NativeRuntimeLoaderPipeline(
 
     private fun isCompleteCache(name: String): Boolean {
         val directory = cacheDir(staticCache, name, target)
-        if (cacheArchive(staticCache, name, target) == null) return false
-        return listOf(
+        return cacheArchive(staticCache, name, target) != null && listOf(
             "metadata.properties",
             "bin/bitcode_deps",
             "ir/class_fields",
@@ -568,7 +667,13 @@ internal class NativeRuntimeLoaderPipeline(
             val command = mutableListOf(
                 konanc.absolutePath,
                 "-target", target,
-                "-g",
+            )
+            if (releaseMode) {
+                command += "-Xbinary=smallBinary=true"
+            } else {
+                command += "-g"
+            }
+            command += listOf(
                 "-produce", "static_cache",
                 "-Xadd-cache=${item.path.absolutePath}",
                 "-Xcache-directory=${staticCache.absolutePath}",
@@ -593,16 +698,22 @@ internal class NativeRuntimeLoaderPipeline(
     }
 
     private fun buildModuleCache(
-        moduleKlib: File,
+        input: ModuleBuildInput,
         graph: Map<String, Klib>,
         order: List<String>,
-    ): Pair<Klib, File> {
-        val module = inspector.info(moduleKlib)
+    ): CachedModule {
+        val module = inspector.info(input.klib)
         cacheDir(staticCache, module.name, target).deleteRecursively()
         val command = mutableListOf(
             konanc.absolutePath,
             "-target", target,
-            "-g",
+        )
+        if (releaseMode) {
+            command += "-Xbinary=smallBinary=true"
+        } else {
+            command += "-g"
+        }
+        command += listOf(
             "-produce", "static_cache",
             "-Xadd-cache=${module.path.absolutePath}",
             "-Xcache-directory=${staticCache.absolutePath}",
@@ -618,8 +729,21 @@ internal class NativeRuntimeLoaderPipeline(
         runCommand(command)
         val archive = cacheArchive(staticCache, module.name, target)
             ?: throw GradleException("Module static cache was not produced: ${module.name}")
-        return module to archive
+        return CachedModule(input, module, archive)
     }
+
+    private data class CachedModule(
+        val input: ModuleBuildInput,
+        val module: Klib,
+        val archive: File,
+    )
+
+    private data class LinkedModule(
+        val input: ModuleBuildInput,
+        val module: Klib,
+        val archive: File,
+        val sharedLibrary: File,
+    )
 }
 
 private val naturalVersionComparator = Comparator<String> { left, right ->

@@ -165,8 +165,8 @@ private fun prepareProcessCommand(command: List<String>): PreparedProcessCommand
 
 private fun isKotlinNativeBatchCompiler(path: String): Boolean {
     val file = File(path)
-    if (file.extension.lowercase() !in setOf("bat", "cmd")) return false
-    return file.nameWithoutExtension.startsWith("kotlinc-native", ignoreCase = true)
+    return file.extension.lowercase() in setOf("bat", "cmd") &&
+        file.nameWithoutExtension.startsWith("kotlinc-native", ignoreCase = true)
 }
 
 private fun isObjcopy(path: String): Boolean {

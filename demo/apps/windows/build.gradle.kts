@@ -19,11 +19,11 @@ kotlin {
         }
     }
 
-    sourceSets.mingwX64Main.dependencies {
+    sourceSets.commonMain.dependencies {
         implementation(projects.demo.client)
         implementation(projects.runtimeLoader)
-        implementation("dev.brahmkshatriya.compose.material3:material3:1.13.0-alpha05")
-        implementation("dev.brahmkshatriya.compose.desktop:desktop-native:1.13.0-alpha05")
+        implementation("dev.brahmkshatriya.compose.material3:material3:1.14.0-alpha01")
+        implementation("dev.brahmkshatriya.compose.desktop:desktop-native:1.14.0-alpha01")
     }
 }
 

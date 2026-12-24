@@ -4,7 +4,9 @@ import org.gradle.api.GradleException
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.ClassWriter
 import org.objectweb.asm.Opcodes
+import org.objectweb.asm.tree.AbstractInsnNode
 import org.objectweb.asm.tree.FieldInsnNode
+import org.objectweb.asm.tree.InsnList
 import org.objectweb.asm.tree.IntInsnNode
 import org.objectweb.asm.tree.InsnNode
 import org.objectweb.asm.tree.JumpInsnNode
@@ -13,6 +15,7 @@ import org.objectweb.asm.tree.VarInsnNode
 import org.objectweb.asm.tree.ClassNode
 import java.io.File
 import java.io.FileOutputStream
+import java.util.jar.JarEntry
 import java.util.jar.JarFile
 import java.util.jar.JarOutputStream
 
@@ -106,7 +109,7 @@ private fun patchCompilerJar(source: File, output: File) {
                     (entry.name.endsWith(".SF") || entry.name.endsWith(".RSA") || entry.name.endsWith(".DSA"))) {
                     continue
                 }
-                val copy = java.util.jar.JarEntry(entry.name).apply {
+                val copy = JarEntry(entry.name).apply {
                     time = entry.time
                 }
                 result.putNextEntry(copy)
@@ -204,7 +207,7 @@ private fun patchCacheBinariesResolver(bytes: ByteArray): ByteArray {
         ?.label
         ?: throw GradleException("Could not find outer dependency-loop continuation in resolveCacheBinaries")
 
-    val nullBranch = mutableListOf<org.objectweb.asm.tree.AbstractInsnNode>()
+    val nullBranch = mutableListOf<AbstractInsnNode>()
     var old = jump.next
     while (old != null && old !== jump.label) {
         nullBranch += old
@@ -214,7 +217,7 @@ private fun patchCacheBinariesResolver(bytes: ByteArray): ByteArray {
         throw GradleException("Unexpected empty null-cache branch in resolveCacheBinaries")
     }
 
-    val replacement = org.objectweb.asm.tree.InsnList().apply {
+    val replacement = InsnList().apply {
         // getLibraryCache() was DUPed before IFNONNULL; consume the remaining null and skip this
         // cache binary. The patched dependency tracker already records the same KLIB as a raw
         // module dependency, so normal MinGW final linking supplies it without a static cache.
@@ -258,7 +261,7 @@ private fun patchCachedDependencyFallback(bytes: ByteArray): ByteArray {
     val jump = nonNullJump
         ?: throw GradleException("Could not find null-cache branch in addDependency")
 
-    val nullBranch = mutableListOf<org.objectweb.asm.tree.AbstractInsnNode>()
+    val nullBranch = mutableListOf<AbstractInsnNode>()
     var old = jump.next
     while (old != null && old !== jump.label) {
         nullBranch += old
@@ -268,14 +271,14 @@ private fun patchCachedDependencyFallback(bytes: ByteArray): ByteArray {
         throw GradleException("Unexpected empty null-cache branch in addDependency")
     }
 
-    val replacement = org.objectweb.asm.tree.InsnList().apply {
+    val replacement = InsnList().apply {
         // getLibraryCache() was DUPed before IFNONNULL, so consume the remaining null.
         add(InsnNode(Opcodes.POP))
         // A cache can reference a platform/cinterop KLIB that Runtime Loader intentionally leaves
         // uncached at the final MinGW host link. Treat that dependency conservatively as a whole
         // raw module; normal Kotlin/Native codegen/linking will materialize it in the host.
         add(VarInsnNode(Opcodes.ALOAD, 0))
-        add(org.objectweb.asm.tree.FieldInsnNode(
+        add(FieldInsnNode(
             Opcodes.GETFIELD,
             "org/jetbrains/kotlin/backend/konan/DependenciesTrackerImpl\$CachedBitcodeDependenciesComputer",
             "moduleDependencies",

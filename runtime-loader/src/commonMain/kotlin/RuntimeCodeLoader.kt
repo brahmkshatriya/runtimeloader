@@ -1,5 +1,7 @@
 package dev.brahmkshatriya.runtimeloader
 
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
@@ -64,8 +66,9 @@ public inline fun <reified T : Any> LoadedCode.createEntry(): T {
 /**
  * Platform-independent low-level entry point for attaching code to the current runtime.
  *
- * This function does not authenticate [path]. Callers loading downloaded/untrusted artifacts should
- * use [loadVerified] (or perform an equivalent application-owned verification) first.
+ * [RuntimeCodeLoader.load] does not authenticate artifact paths. Callers loading
+ * downloaded/untrusted artifacts should use [loadVerified] (or perform an equivalent
+ * application-owned verification) first.
  */
 public expect object RuntimeCodeLoader {
     public fun load(
@@ -75,7 +78,7 @@ public expect object RuntimeCodeLoader {
     )
 }
 
-/** Verify application trust policy before delegating to [load]. */
+/** Verify application trust policy before delegating to [RuntimeCodeLoader.load]. */
 public fun RuntimeCodeLoader.loadVerified(
     path: String,
     verifier: RuntimeCodeVerifier,
@@ -92,22 +95,45 @@ public fun RuntimeCodeLoader.loadVerified(
 }
 
 /** Coroutine convenience wrapper around [RuntimeCodeLoader.load]. */
-public suspend fun loadCode(path: String): LoadedCode = suspendCoroutine { continuation ->
+public suspend fun loadCode(path: String): LoadedCode = suspendLoadCode { onLoaded, onError ->
     RuntimeCodeLoader.load(
         path = path,
-        onLoaded = continuation::resume,
-        onError = continuation::resumeWithException,
+        onLoaded = onLoaded,
+        onError = onError,
     )
 }
 
-
 /** Coroutine convenience wrapper that applies [verifier] before executable loading. */
 public suspend fun loadVerifiedCode(path: String, verifier: RuntimeCodeVerifier): LoadedCode =
-    suspendCoroutine { continuation ->
+    suspendLoadCode { onLoaded, onError ->
         RuntimeCodeLoader.loadVerified(
             path = path,
             verifier = verifier,
-            onLoaded = continuation::resume,
-            onError = continuation::resumeWithException,
+            onLoaded = onLoaded,
+            onError = onError,
         )
     }
+
+// :runtime-loader is intentionally stdlib-only (no kotlinx-coroutines dependency), so it uses
+// kotlin.coroutines.suspendCoroutine rather than kotlinx.coroutines.suspendCancellableCoroutine.
+@Suppress("SuspendCoroutineLacksCancellationGuarantees")
+@OptIn(ExperimentalAtomicApi::class)
+private suspend inline fun suspendLoadCode(
+    crossinline start: (onLoaded: (LoadedCode) -> Unit, onError: (Throwable) -> Unit) -> Unit,
+): LoadedCode = suspendCoroutine { continuation ->
+    val resumed = AtomicBoolean(false)
+    start(
+        { loaded ->
+            if (resumed.compareAndSet(false, true)) {
+                continuation.resume(loaded)
+            } else {
+                loaded.close()
+            }
+        },
+        { failure ->
+            if (resumed.compareAndSet(false, true)) {
+                continuation.resumeWithException(failure)
+            }
+        },
+    )
+}

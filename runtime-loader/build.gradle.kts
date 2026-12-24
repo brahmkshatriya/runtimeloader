@@ -13,6 +13,9 @@ plugins {
 
 kotlin {
     explicitApi()
+    compilerOptions {
+        freeCompilerArgs.add("-Xexpect-actual-classes")
+    }
 
     jvm {
         compilerOptions {
@@ -33,7 +36,6 @@ kotlin {
     linuxX64()
     linuxArm64()
     mingwX64()
-    macosX64()
     macosArm64()
     iosArm64()
     iosSimulatorArm64()
@@ -52,10 +54,6 @@ kotlin {
         }
         mingwX64Main {
             kotlin.srcDir("src/nativeShared/kotlin")
-        }
-        macosX64Main {
-            kotlin.srcDir("src/nativeShared/kotlin")
-            kotlin.srcDir("src/posixDynamicMain/kotlin")
         }
         macosArm64Main {
             kotlin.srcDir("src/nativeShared/kotlin")

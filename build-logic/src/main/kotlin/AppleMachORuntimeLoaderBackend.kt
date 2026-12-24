@@ -49,7 +49,6 @@ internal class AppleMachORuntimeLoaderBackend(
                 "The $target Runtime Loader host/modules must be final-linked on macOS with Xcode command-line tools."
             )
         }
-        xcrun
         runCommand(xcrun("--find", "clang"), capture = true)
         runCommand(xcrun("--find", "nm"), capture = true)
         runCommand(xcrun("--find", "ar"), capture = true)
@@ -63,6 +62,7 @@ internal class AppleMachORuntimeLoaderBackend(
         hostExecutable: File?,
         linkDirectories: List<File>,
         log: (String) -> Unit,
+        releaseMode: Boolean,
     ): File {
         output.parentFile.mkdirs()
         val iosFramework = target == "ios_arm64"
@@ -179,11 +179,16 @@ internal class AppleMachORuntimeLoaderBackend(
         hybridCache: File,
         moduleLibraries: List<File>,
         log: (String) -> Unit,
+        exportPolicy: OpenWorldExportPolicy,
     ) {
-        log("creating Apple/Mach-O host cache view for ${moduleLibraries.size} module(s)")
+        val openWorld = moduleLibraries.isEmpty()
+        log(
+            if (openWorld) "creating open-world Apple/Mach-O host cache view"
+            else "creating Apple/Mach-O host cache view for ${moduleLibraries.size} module(s)"
+        )
         hardlinkCopyTree(staticCache, hybridCache)
 
-        val imports = moduleLibraries.flatMapTo(linkedSetOf(), ::undefinedSymbols)
+        val imports = if (openWorld) emptySet() else moduleLibraries.flatMapTo(linkedSetOf(), ::undefinedSymbols)
         val implementationSymbols = resolved.implementation.flatMapTo(linkedSetOf()) { name ->
             cacheArchive(staticCache, name)?.let(::definedSymbols).orEmpty()
         }
@@ -202,12 +207,19 @@ internal class AppleMachORuntimeLoaderBackend(
                     val objectFile = File(temp, member)
                     if (!objectFile.isFile) return@memberLoop
                     val defined = definedSymbols(objectFile)
-                    val makeExternal = (defined intersect imports).toSet()
                     val makeWeak = if (name in resolved.compatibility) {
                         (defined intersect implementationSymbols)
                             .filterNot { "Konan_init_" in it }
                             .toSet()
                     } else emptySet()
+                    val makeExternal = computeOpenWorldExternalSymbols(
+                        name = name,
+                        openWorld = openWorld,
+                        defined = defined,
+                        makeWeak = makeWeak,
+                        imports = imports,
+                        exportPolicy = exportPolicy,
+                    )
                     if (makeExternal.isEmpty() && makeWeak.isEmpty()) return@memberLoop
                     patchMachOObjectSymbols(objectFile, makeExternal, makeWeak)
                     exposed += makeExternal
@@ -233,6 +245,24 @@ internal class AppleMachORuntimeLoaderBackend(
         }
     }
 
+    private fun computeOpenWorldExternalSymbols(
+        name: String,
+        openWorld: Boolean,
+        defined: Set<String>,
+        makeWeak: Set<String>,
+        imports: Set<String>,
+        exportPolicy: OpenWorldExportPolicy,
+    ): Set<String> = when {
+        openWorld && (isNativeInteropCache(name) || !exportPolicy.includesLibrary(name)) -> emptySet()
+        openWorld -> defined.filterNotTo(linkedSetOf()) {
+            "Konan_init_" in it || it in makeWeak || !exportPolicy.includesSymbol(name, it)
+        }
+        else -> (defined intersect imports).toSet()
+    }
+
+    private fun isNativeInteropCache(name: String): Boolean =
+        name.startsWith("org.jetbrains.kotlin.native.platform.") || "-cinterop-" in name
+
     override fun linkHost(
         graph: Map<String, Klib>,
         order: List<String>,
@@ -245,6 +275,7 @@ internal class AppleMachORuntimeLoaderBackend(
         linkDirectories: List<File>,
         linkerOptions: List<String>,
         log: (String) -> Unit,
+        releaseMode: Boolean,
     ): File {
         output.parentFile.mkdirs()
         if (target == "ios_arm64") {
@@ -263,11 +294,12 @@ internal class AppleMachORuntimeLoaderBackend(
         }
 
         output.delete()
-        val moduleImports = moduleLibraries.flatMapTo(linkedSetOf(), ::undefinedSymbols)
+        val openWorld = moduleLibraries.isEmpty()
+        val moduleImports = if (openWorld) emptySet() else moduleLibraries.flatMapTo(linkedSetOf(), ::undefinedSymbols)
         val hostDefinitions = order.flatMapTo(linkedSetOf()) { name ->
             cacheArchive(hybridCache, name)?.let(::definedSymbols).orEmpty()
         }
-        val requiredExports = (moduleImports intersect hostDefinitions).toSortedSet()
+        val requiredExports = if (openWorld) sortedSetOf() else (moduleImports intersect hostDefinitions).toSortedSet()
 
         val command = mutableListOf(
             konanc.absolutePath,
@@ -293,7 +325,10 @@ internal class AppleMachORuntimeLoaderBackend(
             )
         }
         appendLinkInputs(command, graph, order, hybridCache, linkDirectories, linkerOptions)
-        log("linking macOS/Mach-O host with ${requiredExports.size} module-required process exports")
+        log(
+            if (openWorld) "linking open-world macOS/Mach-O host with process-visible Kotlin ABI"
+            else "linking macOS/Mach-O host with ${requiredExports.size} module-required process exports"
+        )
         runCommand(command)
         return output
     }
@@ -427,8 +462,8 @@ internal class AppleMachORuntimeLoaderBackend(
     }
 
     private fun definedFunctionSymbols(binary: File): Set<String> =
-        nmDefined(binary).filterTo(linkedSetOf()) { (kind, _) ->
-            kind.uppercaseChar() in setOf('T', 'W')
+        nmDefined(binary).filterTo(linkedSetOf()) {
+            it.first.uppercaseChar() in setOf('T', 'W')
         }.mapTo(linkedSetOf()) { it.second }
 
     private fun definedSymbols(binary: File): Set<String> =
@@ -505,7 +540,7 @@ internal class AppleMachORuntimeLoaderBackend(
         repeat(nsyms) { index ->
             val offset = symoff + index * NLIST_64_SIZE
             val stringIndex = buffer.getInt(offset)
-            if (stringIndex <= 0 || stringIndex >= strsize) return@repeat
+            if (stringIndex !in 1 until strsize) return@repeat
             val start = stroff + stringIndex
             var end = start
             val stringLimit = stroff + strsize

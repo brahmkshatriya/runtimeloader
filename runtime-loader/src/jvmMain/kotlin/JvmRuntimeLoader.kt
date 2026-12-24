@@ -39,11 +39,13 @@ public actual object RuntimeCodeLoader {
         onLoaded: (LoadedCode) -> Unit,
         onError: (Throwable) -> Unit,
     ) {
-        try {
-            onLoaded(JvmRuntimeLoader.load(path))
+        val loaded = try {
+            JvmRuntimeLoader.load(path)
         } catch (failure: Throwable) {
             onError(failure)
+            return
         }
+        onLoaded(loaded)
     }
 }
 

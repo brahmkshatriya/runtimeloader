@@ -6,9 +6,11 @@ import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.api.artifacts.ProjectDependency
 import org.gradle.api.tasks.Sync
+import org.gradle.api.tasks.TaskProvider
 import org.gradle.api.tasks.bundling.Jar
 import org.gradle.api.tasks.bundling.Zip
 import org.gradle.api.tasks.bundling.ZipEntryCompression
+import java.io.File
 
 public open class DemoExtensionsStoreExtension {
     internal val projects: MutableList<ProjectDependency> = mutableListOf()
@@ -49,7 +51,6 @@ private val NATIVE_STORE_TARGETS = listOf(
     NativeStoreTarget("linuxX64", "linux_x64", "compileKotlinLinuxX64"),
     NativeStoreTarget("linuxArm64", "linux_arm64", "compileKotlinLinuxArm64"),
     NativeStoreTarget("mingwX64", "windows_x64", "compileKotlinMingwX64"),
-    NativeStoreTarget("macosX64", "macos_x64", "compileKotlinMacosX64"),
     NativeStoreTarget("macosArm64", "macos_arm64", "compileKotlinMacosArm64"),
     NativeStoreTarget("iosArm64", "ios_arm64", "compileKotlinIosArm64"),
 )
@@ -144,44 +145,56 @@ public class DemoExtensionsStorePlugin : Plugin<Project> {
                 }
             }
 
-            val webExtension = extensions.firstOrNull { "web" in it.platforms }
-            if (webExtension == null) {
-                prepareWeb.configure { enabled = false }
-            } else {
-                val webHost = findWebHost(webExtension)
-                    ?: throw GradleException(
-                        "Extension '${webExtension.metadata.id}' has a Wasm target but no Runtime Loader Web host"
-                    )
-                val moduleId = webExtension.runtimeLoader.moduleId.get()
-                val browserTask = "runtimeLoader${moduleId.toTaskSuffix()}WasmJsBrowserDistribution"
-                val browserDistribution = webHost.layout.buildDirectory.dir(
-                    "runtime-loader/wasmJs/browser/$moduleId"
-                )
-                val webStoreDistribution = project.layout.buildDirectory.dir("browser")
-
-                prepareWeb.configure {
-                    dependsOn(packageStore, "${webHost.path}:$browserTask")
-                    from(browserDistribution)
-                    from(packageStore.flatMap { it.archiveFile })
-                    into(webStoreDistribution)
-                    doLast {
-                        val index = webStoreDistribution.get().file("index.html").asFile
-                        val text = index.readText()
-                        if ("runtimeLoaderStorePath" !in text) {
-                            index.writeText(
-                                text.replace(
-                                    "globalThis.runtimeLoaderModulePath =",
-                                    "globalThis.runtimeLoaderStorePath = './demo-extension-store.zip';\n    globalThis.runtimeLoaderModulePath =",
-                                )
-                            )
-                        }
-                        project.logger.lifecycle("[extensions-store] web demo: ${index.absolutePath}")
-                    }
-                }
-            }
+            configureWebStoreDistribution(project, prepareWeb, packageStore, extensions)
         }
 
         validate.configure { mustRunAfter(generate) }
+    }
+
+    private fun configureWebStoreDistribution(
+        project: Project,
+        prepareWeb: TaskProvider<Sync>,
+        packageStore: TaskProvider<Zip>,
+        extensions: List<ResolvedExtensionProject>,
+    ) {
+        val webExtension = extensions.firstOrNull { "web" in it.platforms }
+        if (webExtension == null) {
+            prepareWeb.configure { enabled = false }
+            return
+        }
+        val webHost = findWebHost(webExtension)
+            ?: throw GradleException(
+                "Extension '${webExtension.metadata.id}' has a Wasm target but no Runtime Loader Web host"
+            )
+        val moduleId = webExtension.runtimeLoader.moduleId.get()
+        val browserTask = "runtimeLoader${moduleId.toTaskSuffix()}WasmJsBrowserDistribution"
+        val browserDistribution = webHost.layout.buildDirectory.dir(
+            "runtime-loader/wasmJs/browser/$moduleId"
+        )
+        val webStoreDistribution = project.layout.buildDirectory.dir("browser")
+
+        prepareWeb.configure {
+            dependsOn(packageStore, "${webHost.path}:$browserTask")
+            from(browserDistribution)
+            from(packageStore.flatMap { it.archiveFile })
+            into(webStoreDistribution)
+            doLast {
+                injectStorePathIntoIndex(webStoreDistribution.get().file("index.html").asFile, project)
+            }
+        }
+    }
+
+    private fun injectStorePathIntoIndex(index: File, project: Project) {
+        val text = index.readText()
+        if ("runtimeLoaderStorePath" !in text) {
+            index.writeText(
+                text.replace(
+                    "globalThis.runtimeLoaderModulePath =",
+                    "globalThis.runtimeLoaderStorePath = './demo-extension-store.zip';\n    globalThis.runtimeLoaderModulePath =",
+                )
+            )
+        }
+        project.logger.lifecycle("[extensions-store] web demo: ${index.absolutePath}")
     }
 
     private fun configureArtifacts(
@@ -423,7 +436,8 @@ public class DemoExtensionsStorePlugin : Plugin<Project> {
         return linkedMapOf(
             "id" to metadata.id,
             "type" to "native",
-            "artifacts" to artifacts.mapValues { (_, artifact) ->
+            "artifacts" to artifacts.mapValues { entry ->
+                val artifact = entry.value
                 linkedMapOf(
                     "path" to artifact.path,
                     "entry" to artifact.entry,

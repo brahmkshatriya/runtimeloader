@@ -1,5 +1,6 @@
 package dev.brahmkshatriya.runtimeloader.gradle
 
+import org.gradle.api.GradleException
 import org.gradle.api.Project
 
 /**
@@ -14,6 +15,7 @@ public fun Project.configureNativeDependencyCompatibility() {
     extensions.extraProperties.set(marker, true)
 
     afterEvaluate {
+        if (pluginManager.hasPlugin("dev.brahmkshatriya.compose")) return@afterEvaluate
         val selectedForkVersion = runtimeLoaderComposeNativeVersionOrNull()
         configurations.matching { configuration ->
             configuration.name in setOf(
@@ -130,7 +132,7 @@ private fun Project.runtimeLoaderComposeNativeVersionOrNull(): String? {
     return when (versions.size) {
         0 -> null
         1 -> versions.single()
-        else -> throw org.gradle.api.GradleException(
+        else -> throw GradleException(
             "Runtime Loader found multiple Compose Native fork versions $versions. " +
                 "Align the consumer dependencies or set -PruntimeLoader.composeNativeVersion=<version>."
         )

@@ -13,6 +13,6 @@ kotlin {
     linuxX64()
     sourceSets.commonMain.dependencies {
         implementation(project(":api"))
-        implementation("dev.brahmkshatriya.runtimeloader:runtime-loader:0.1.3")
+        implementation("dev.brahmkshatriya.runtimeloader:runtime-loader:0.2.0")
     }
 }

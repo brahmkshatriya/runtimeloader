@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -17,6 +18,13 @@ import dev.brahmkshatriya.runtimeloader.AndroidLoadedCode
 import dev.brahmkshatriya.runtimeloader.RuntimeCodeLoader
 import dev.brahmkshatriya.runtimeloader.createEntry
 import java.io.File
+
+private const val LOG_TAG = "RuntimeLoaderDemo"
+
+private class LoadedStore(
+    val bytes: ByteArray,
+    val source: String,
+)
 
 private class AndroidOpenedExtension(
     val metadata: StoreExtension,
@@ -41,14 +49,16 @@ class MainActivity : ComponentActivity() {
         pluginRenderCount = 0
         diagnosticMode = false
 
-        val (storeBytes, storeSource) = loadExtensionStoreBytes()
-        val store = ExternalExtensionStore.fromZip(storeBytes)
+        val loadedStore = loadExtensionStoreBytes()
+        val store = ExternalExtensionStore.fromZip(loadedStore.bytes)
         val extensions = store.extensionsFor("android")
         check(extensions.isNotEmpty()) { "External store has no Android extensions" }
-        Log.i(
-            "RuntimeLoaderDemo",
-            "loaded ${extensions.size} Android extension metadata entries from $storeSource",
-        )
+        if (Log.isLoggable(LOG_TAG, Log.INFO)) {
+            Log.i(
+                LOG_TAG,
+                "loaded ${extensions.size} Android extension metadata entries from ${loadedStore.source}",
+            )
+        }
 
         if (intent.getBooleanExtra("runtimeLoaderVerifyAll", false)) {
             runVerification(store, extensions)
@@ -56,33 +66,19 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            var opened by remember { mutableStateOf<AndroidOpenedExtension?>(null) }
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    val current = opened
-                    if (current == null) {
-                        ExtensionStorePage(
-                            extensions = extensions,
-                            onOpen = { metadata ->
-                                openedExtension?.close()
-                                val next = openAndroidExtension(store, metadata)
-                                openedExtension = next
-                                opened = next
-                            },
-                        )
-                    } else {
-                        ExtensionContentPage(
-                            extension = current.metadata,
-                            plugin = current.plugin,
-                            onBack = {
-                                current.close()
-                                if (openedExtension === current) openedExtension = null
-                                opened = null
-                            },
-                        )
-                    }
-                }
-            }
+            AndroidExtensionStoreHost(
+                extensions = extensions,
+                onOpen = { metadata ->
+                    openedExtension?.close()
+                    val next = openAndroidExtension(store, metadata)
+                    openedExtension = next
+                    next
+                },
+                onClose = { current ->
+                    current.close()
+                    if (openedExtension === current) openedExtension = null
+                },
+            )
         }
     }
 
@@ -111,60 +107,55 @@ class MainActivity : ComponentActivity() {
             } else {
                 check(sharedCounter != 0) { "${metadata.id} did not execute against host state" }
             }
-            Log.i(
-                "RuntimeLoaderDemo",
-                "PASS: Android store entry ${index + 1}/${extensions.size} '${metadata.id}' " +
-                    "loaded from external store and mutated exact host state to $sharedCounter",
-            )
+            if (Log.isLoggable(LOG_TAG, Log.INFO)) {
+                Log.i(
+                    LOG_TAG,
+                    "PASS: Android store entry ${index + 1}/${extensions.size} '${metadata.id}' " +
+                        "loaded from external store and mutated exact host state to $sharedCounter",
+                )
+            }
             verificationOpened += current
             current
         }
 
         pluginRenderCount = 0
         setContent {
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    opened.forEach { current ->
-                        ExtensionContentPage(
-                            extension = current.metadata,
-                            plugin = current.plugin,
-                            onBack = {},
-                        )
-                    }
-                    SideEffect {
-                        if (pluginRenderCount >= opened.size) {
-                            opened.forEach { current ->
-                                Log.i(
-                                    "RuntimeLoaderDemo",
-                                    "PASS: Android external-store extension '${current.metadata.id}' rendered " +
-                                        "inside the host Compose tree",
-                                )
-                            }
-                            Log.i(
-                                "RuntimeLoaderDemo",
-                                "ANDROID_RUNTIME_LOADER_PASS: external-store runtime loading, exact host state, and Compose verified",
-                            )
-                            finish()
-                        }
-                    }
-                }
+            AndroidVerificationHost(opened = opened) {
+                logVerificationComplete(opened)
+                finish()
             }
         }
     }
 
-    private fun loadExtensionStoreBytes(): Pair<ByteArray, String> {
+    private fun logVerificationComplete(opened: List<AndroidOpenedExtension>) {
+        if (Log.isLoggable(LOG_TAG, Log.INFO)) {
+            for (current in opened) {
+                Log.i(
+                    LOG_TAG,
+                    "PASS: Android external-store extension '${current.metadata.id}' rendered " +
+                        "inside the host Compose tree",
+                )
+            }
+            Log.i(
+                LOG_TAG,
+                "ANDROID_RUNTIME_LOADER_PASS: external-store runtime loading, exact host state, and Compose verified",
+            )
+        }
+    }
+
+    private fun loadExtensionStoreBytes(): LoadedStore {
         intent.data?.let { uri ->
             val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            if (bytes != null) return bytes to "external URI $uri"
+            if (bytes != null) return LoadedStore(bytes, "external URI $uri")
         }
 
         intent.getStringExtra("extensionStorePath")?.let { path ->
             val file = File(path)
-            if (file.isFile) return file.readBytes() to "external file ${file.absolutePath}"
+            if (file.isFile) return LoadedStore(file.readBytes(), "external file ${file.absolutePath}")
         }
 
         return assets.open("demo-extension-store.zip").use { input ->
-            input.readBytes() to "bundled demo fallback asset"
+            LoadedStore(input.readBytes(), "bundled demo fallback asset")
         }
     }
 
@@ -185,7 +176,9 @@ class MainActivity : ComponentActivity() {
         )
         val code = checkNotNull(loaded)
         val instance = code.createEntry<Plugin>()
-        Log.i("RuntimeLoaderDemo", "opened '${metadata.name}' from ${artifact.path}")
+        if (Log.isLoggable(LOG_TAG, Log.INFO)) {
+            Log.i(LOG_TAG, "opened '${metadata.name}' from ${artifact.path}")
+        }
         return AndroidOpenedExtension(metadata, instance, code, file)
     }
 
@@ -195,5 +188,52 @@ class MainActivity : ComponentActivity() {
         verificationOpened.forEach(AndroidOpenedExtension::close)
         verificationOpened.clear()
         super.onDestroy()
+    }
+
+    @Composable
+    private fun AndroidExtensionStoreHost(
+        extensions: List<StoreExtension>,
+        onOpen: (StoreExtension) -> AndroidOpenedExtension,
+        onClose: (AndroidOpenedExtension) -> Unit,
+    ) {
+        var opened by remember { mutableStateOf<AndroidOpenedExtension?>(null) }
+        val openExtension: (StoreExtension) -> Unit = { metadata -> opened = onOpen(metadata) }
+        val closeExtension: () -> Unit = {
+            opened?.let(onClose)
+            opened = null
+        }
+        MaterialTheme {
+            Surface(modifier = Modifier.fillMaxSize()) {
+                val current = opened
+                if (current == null) {
+                    ExtensionStorePage(extensions = extensions, onOpen = openExtension)
+                } else {
+                    ExtensionContentPage(current.metadata, current.plugin, onBack = closeExtension)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun AndroidVerificationHost(
+        opened: List<AndroidOpenedExtension>,
+        onVerified: () -> Unit,
+    ) {
+        MaterialTheme {
+            Surface(modifier = Modifier.fillMaxSize()) {
+                opened.forEach { current ->
+                    ExtensionContentPage(
+                        extension = current.metadata,
+                        plugin = current.plugin,
+                        onBack = {},
+                    )
+                }
+                SideEffect {
+                    if (pluginRenderCount >= opened.size) {
+                        onVerified()
+                    }
+                }
+            }
+        }
     }
 }
