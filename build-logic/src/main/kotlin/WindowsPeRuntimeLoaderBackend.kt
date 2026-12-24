@@ -286,6 +286,7 @@ internal class WindowsPeRuntimeLoaderBackend(
             "-enable-assertions",
             "-entry", entryPoint,
             "-nostdlib",
+            "-no-default-libs",
             "-produce", "program",
             "-target", target,
             "-Xmulti-platform",

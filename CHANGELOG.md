@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2
+
+Pass `-no-default-libs` alongside `-nostdlib` during Native host linking.
+
+- Prevent `kotlinc-native` from auto-loading distribution platform KLIBs during final linking, avoiding duplicate `unique_name` KLIB loader errors when Apple platform KLIB manifests are sanitized for older Xcode SDKs (such as `_LocationEssentials` on Xcode 16.4).
+
 ## 0.2.1
 
 Cross-platform Native build fixes and unified Maven Central publication for the Gradle plugins.
