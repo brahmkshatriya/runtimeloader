@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.5
+
+Faster native static-cache builds, extensionless host executable support, and streamlined CI releases.
+
+- Handle extensionless host `executableName` values (e.g. `echo` without `.kexe` / `.exe`) across Linux ELF, Apple Mach-O, and Windows PE backends before post-link stripping/export steps.
+- Parse KLIB `default/manifest` files directly in-process instead of spawning `klib info` per library, content-hash local KLIBs to avoid unnecessary cascading cache rebuilds, and parallelize independent static-cache builds across a DAG worker pool.
+- Cache `~/.konan` and SDL3 across CI jobs and run fast library/plugin verification directly before Maven Central publishing on release tags while keeping full multi-platform validation on `main`.
+
 ## 0.2.4
 
 Publish shared `nativeMain`, `posixDynamicMain`, and `iosMain` KMP metadata.

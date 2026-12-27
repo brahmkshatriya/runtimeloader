@@ -2,6 +2,8 @@ package dev.brahmkshatriya.runtimeloader.gradle
 
 import org.gradle.testkit.runner.GradleRunner
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 
@@ -175,6 +177,67 @@ class RuntimeLoaderHostPluginTest {
             .withPluginClasspath()
             .withArguments("verifyOpenWorldDsl", "--no-configuration-cache")
             .build()
+    }
+
+    @Test
+    fun `konan program output helper normalizes extensionless host executables`() {
+        val dir = createTempDirectory("runtime-loader-konan-output-test").toFile()
+        try {
+            val linuxTarget = File(dir, "echo")
+            val linuxKonan = konanProgramOutputFile(linuxTarget, ".kexe")
+            check(linuxKonan == File(dir, "echo.kexe")) { "Expected echo.kexe, got $linuxKonan" }
+            check(konanProgramOutputFile(File(dir, "echo.kexe"), ".kexe") == File(dir, "echo.kexe"))
+            check(konanProgramOutputFile(File(dir, "echo.exe"), ".exe") == File(dir, "echo.exe"))
+            check(konanProgramOutputFile(File(dir, "echo"), ".exe") == File(dir, "echo.exe"))
+
+            linuxKonan.writeText("fake-elf")
+            val dsymDir = File(dir, "echo.kexe.dSYM").apply { mkdirs() }
+            File(dsymDir, "Contents").writeText("symbols")
+
+            finalizeKonanProgramOutput(linuxKonan, linuxTarget)
+
+            check(linuxTarget.isFile && linuxTarget.readText() == "fake-elf")
+            check(!linuxKonan.exists())
+            check(File(dir, "echo.dSYM/Contents").isFile)
+            check(!dsymDir.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `fast KLIB manifest reader parses directory and zipped KLIBs`() {
+        val dir = createTempDirectory("runtime-loader-klib-manifest-test").toFile()
+        try {
+            val manifestBody = """
+                unique_name=dev.brahmkshatriya.echo\:lib
+                depends=io.ktor\:ktor-client-core stdlib
+            """.trimIndent() + "\n"
+
+            val dirKlib = File(dir, "unpacked-lib").apply {
+                File(this, "default").mkdirs()
+                File(this, "default/manifest").writeText(manifestBody)
+            }
+            val parsedDir = readKlibManifest(dirKlib)
+            check(parsedDir?.name == "dev.brahmkshatriya.echo:lib") { "Unexpected dir KLIB: $parsedDir" }
+            check(parsedDir?.depends == listOf("io.ktor:ktor-client-core", "stdlib"))
+
+            val zipKlib = File(dir, "packed-lib.klib")
+            ZipOutputStream(zipKlib.outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry("default/manifest"))
+                zip.write(manifestBody.toByteArray())
+                zip.closeEntry()
+            }
+            val parsedZip = readKlibManifest(zipKlib)
+            check(parsedZip?.name == "dev.brahmkshatriya.echo:lib") { "Unexpected zip KLIB: $parsedZip" }
+            check(parsedZip?.depends == listOf("io.ktor:ktor-client-core", "stdlib"))
+
+            check(staticCacheWorkerCount(dirtyCount = 1, availableProcessors = 16) == 1)
+            check(staticCacheWorkerCount(dirtyCount = 10, availableProcessors = 16) == 4)
+            check(staticCacheWorkerCount(dirtyCount = 10, availableProcessors = 4) == 3)
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     private fun quotePath(file: File): String =

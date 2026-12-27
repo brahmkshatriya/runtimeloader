@@ -4,6 +4,10 @@ import org.gradle.api.GradleException
 import java.io.File
 import java.security.MessageDigest
 import java.util.Properties
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorCompletionService
+import java.util.concurrent.Executors
+import java.util.zip.ZipFile
 
 internal class NativeRuntimeLoaderPipeline(
     private val rootDirectory: File,
@@ -75,8 +79,8 @@ internal class NativeRuntimeLoaderPipeline(
             )
         }
         val compilerCacheIdentity = compilerCacheIdentity(kotlinVersion)
-        prepareCacheRoot(resolved, compilerCacheIdentity)
-        buildHostCaches(resolved.graph, order)
+        val invalidated = prepareCacheRoot(resolved, compilerCacheIdentity)
+        buildHostCaches(resolved.graph, order, invalidated)
 
         val dependencyFingerprint = dependencyFingerprint(resolved.graph)
         val hostAbi = sha256Text(
@@ -365,20 +369,24 @@ internal class NativeRuntimeLoaderPipeline(
         fun info(path: File): Klib {
             val canonical = path.canonicalFile
             return cache.getOrPut(canonical) {
-                val text = runCommand(
-                    listOf(klibTool.absolutePath, "info", canonical.absolutePath),
-                    capture = true,
-                ).output
-                val name = Regex("(?m)^  unique_name=(.*)$").find(text)?.groupValues?.get(1)
-                    ?: throw GradleException("KLIB has no unique_name: $canonical")
-                val depends = Regex("(?m)^  depends=(.*)$").find(text)
-                    ?.groupValues?.get(1)
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() }
-                    ?.split(Regex("\\s+"))
-                    .orEmpty()
-                Klib(name, canonical, depends)
+                readKlibManifest(canonical) ?: inspectViaKlibTool(canonical)
             }
+        }
+
+        private fun inspectViaKlibTool(canonical: File): Klib {
+            val text = runCommand(
+                listOf(klibTool.absolutePath, "info", canonical.absolutePath),
+                capture = true,
+            ).output
+            val name = Regex("(?m)^  unique_name=(.*)$").find(text)?.groupValues?.get(1)
+                ?: throw GradleException("KLIB has no unique_name: $canonical")
+            val depends = Regex("(?m)^  depends=(.*)$").find(text)
+                ?.groupValues?.get(1)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.split(Regex("\\s+"))
+                .orEmpty()
+            return Klib(name, canonical, depends)
         }
     }
 
@@ -624,7 +632,7 @@ internal class NativeRuntimeLoaderPipeline(
         return result
     }
 
-    private fun prepareCacheRoot(resolved: ResolvedGraph, compilerCacheIdentity: String) {
+    private fun prepareCacheRoot(resolved: ResolvedGraph, compilerCacheIdentity: String): Set<String> {
         workDirectory.mkdirs()
         val old = Properties().apply {
             if (graphFile.isFile) graphFile.inputStream().use(::load)
@@ -639,11 +647,23 @@ internal class NativeRuntimeLoaderPipeline(
             staticCache.deleteRecursively()
             hybridCache.deleteRecursively()
         }
-        val invalidated = mutableListOf<String>()
+        val invalidated = linkedSetOf<String>()
         old.stringPropertyNames().filter { it.startsWith("library.") }.forEach { key ->
             val name = key.removePrefix("library.")
             val newPath = resolved.graph[name]?.path?.absolutePath
             if (newPath != old.getProperty(key)) {
+                cacheDir(staticCache, name, target).deleteRecursively()
+                invalidated += name
+            }
+        }
+        val localHashes = linkedMapOf<String, String>()
+        resolved.graph.toSortedMap().forEach { entry ->
+            val name = entry.key
+            val klib = entry.value
+            if (!isLocalKlib(klib.path)) return@forEach
+            val hash = sha256Path(klib.path)
+            localHashes[name] = hash
+            if (old.getProperty("localHash.$name") != hash) {
                 cacheDir(staticCache, name, target).deleteRecursively()
                 invalidated += name
             }
@@ -655,22 +675,26 @@ internal class NativeRuntimeLoaderPipeline(
         Properties().apply {
             setProperty("target", target)
             setProperty("compilerCacheIdentity", compilerCacheIdentity)
-            for ((key, value) in resolved.graph.toSortedMap()) {
-                setProperty("library.$key", value.path.absolutePath)
+            for (entry in resolved.graph.toSortedMap().entries) {
+                setProperty("library.${entry.key}", entry.value.path.absolutePath)
+            }
+            for (entry in localHashes.entries) {
+                setProperty("localHash.${entry.key}", entry.value)
             }
             setProperty("implementation", resolved.implementation.sorted().joinToString("|"))
             setProperty("compatibility", resolved.compatibility.sorted().joinToString("|"))
             graphFile.outputStream().use { store(it, "Kotlin/Native runtime-loader cache graph") }
         }
+        return invalidated
     }
 
     private fun isLocalKlib(path: File): Boolean = runCatching {
         path.canonicalFile.toPath().startsWith(rootDirectory.canonicalFile.toPath())
     }.getOrDefault(false)
 
-    private fun isCompleteCache(name: String): Boolean {
-        val directory = cacheDir(staticCache, name, target)
-        return cacheArchive(staticCache, name, target) != null && listOf(
+    private fun isCompleteCacheIn(cacheRoot: File, name: String): Boolean {
+        val directory = cacheDir(cacheRoot, name, target)
+        return cacheArchive(cacheRoot, name, target) != null && listOf(
             "metadata.properties",
             "bin/bitcode_deps",
             "ir/class_fields",
@@ -680,52 +704,160 @@ internal class NativeRuntimeLoaderPipeline(
         ).all { relative -> File(directory, relative).isFile }
     }
 
-    private fun buildHostCaches(graph: Map<String, Klib>, order: List<String>) {
+    private fun buildHostCaches(
+        graph: Map<String, Klib>,
+        order: List<String>,
+        invalidated: Set<String>,
+    ) {
         val dirty = linkedSetOf<String>()
         val rank = order.withIndex().associate { it.value to it.index }
         order.forEachIndexed { index, name ->
             val item = graph.getValue(name)
-            var shouldBuild = !isCompleteCache(name) || isLocalKlib(item.path)
-            if (item.depends.any { it in dirty }) shouldBuild = true
-            if (!shouldBuild) {
-                log("cache ${"%02d".format(index + 1)}/${order.size} reuse $name")
-                return@forEachIndexed
-            }
-
-            log("cache ${"%02d".format(index + 1)}/${order.size} build $name")
-            cacheDir(staticCache, name, target).deleteRecursively()
-            val command = mutableListOf(
-                konanc.absolutePath,
-                "-target", target,
-            )
-            command += targetStaticCacheCompilerArgs(target)
-            if (releaseMode) {
-                command += "-Xbinary=smallBinary=true"
+            val shouldBuild = !isCompleteCacheIn(staticCache, name) ||
+                name in invalidated ||
+                item.depends.any { it in dirty }
+            if (shouldBuild) {
+                dirty += name
             } else {
-                command += "-g"
+                log("cache ${"%02d".format(index + 1)}/${order.size} reuse $name")
             }
-            command += listOf(
-                "-produce", "static_cache",
-                "-Xadd-cache=${item.path.absolutePath}",
-                "-Xcache-directory=${staticCache.absolutePath}",
-            )
-            transitiveDependencies(name, graph).sortedBy { rank.getValue(it) }.forEach { dependency ->
-                val dep = graph.getValue(dependency)
-                val depCache = cacheDir(staticCache, dependency, target)
-                if (!isCompleteCache(dependency)) {
-                    throw GradleException("Dependency cache is missing: $dependency")
+        }
+        if (dirty.isEmpty()) return
+
+        val workers = staticCacheWorkerCount(dirty.size)
+        if (workers > 1) {
+            log("building ${dirty.size}/${order.size} static cache(s) with $workers parallel workers")
+        }
+        runParallelCacheDag(graph, order, rank, dirty, workers)
+    }
+
+    private fun runParallelCacheDag(
+        graph: Map<String, Klib>,
+        order: List<String>,
+        rank: Map<String, Int>,
+        dirty: Set<String>,
+        workers: Int,
+    ) {
+        val remainingDeps = linkedMapOf<String, Int>()
+        val dependents = linkedMapOf<String, MutableList<String>>()
+        for (name in dirty) {
+            val dirtyDeps = graph.getValue(name).depends.distinct().filter { it in dirty && it != name }
+            remainingDeps[name] = dirtyDeps.size
+            dirtyDeps.forEach { dep -> dependents.getOrPut(dep) { mutableListOf() }.add(name) }
+        }
+
+        val stagingRoot = File(workDirectory, "static-cache-staging").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val executor = Executors.newFixedThreadPool(workers)
+        val completion = ExecutorCompletionService<String>(executor)
+        val logLock = Any()
+        var inFlight = 0
+        var firstFailure: Throwable? = null
+
+        fun submitNode(name: String) {
+            val index = rank.getValue(name)
+            completion.submit {
+                buildSingleHostCache(name, index, order.size, graph, rank, stagingRoot, logLock)
+                name
+            }
+            inFlight++
+        }
+
+        try {
+            dirty.filter { remainingDeps.getValue(it) == 0 }.forEach(::submitNode)
+            while (inFlight > 0) {
+                val future = completion.take()
+                inFlight--
+                val finished = try {
+                    future.get()
+                } catch (error: ExecutionException) {
+                    if (firstFailure == null) firstFailure = error.cause ?: error
+                    continue
                 }
-                command += listOf(
-                    "-library", dep.path.absolutePath,
-                    "-Xcached-library=${dep.path.absolutePath},${depCache.absolutePath}",
-                )
+                if (firstFailure != null) continue
+                for (dependent in dependents[finished].orEmpty()) {
+                    val left = remainingDeps.getValue(dependent) - 1
+                    remainingDeps[dependent] = left
+                    if (left == 0) submitNode(dependent)
+                }
             }
-            runCommand(command)
-            if (!isCompleteCache(name)) {
+        } finally {
+            executor.shutdownNow()
+            stagingRoot.deleteRecursively()
+        }
+        firstFailure?.let { throw it }
+    }
+
+    private fun buildSingleHostCache(
+        name: String,
+        index: Int,
+        total: Int,
+        graph: Map<String, Klib>,
+        rank: Map<String, Int>,
+        stagingRoot: File,
+        logLock: Any,
+    ) {
+        val item = graph.getValue(name)
+        synchronized(logLock) {
+            log("cache ${"%02d".format(index + 1)}/$total build $name")
+        }
+        val workerCacheRoot = File(stagingRoot, "cache-$index").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        try {
+            val command = buildHostCacheCommand(name, item, graph, rank, workerCacheRoot)
+            val result = runCommand(command, capture = true)
+            if (result.output.isNotBlank()) {
+                synchronized(logLock) { print(result.output) }
+            }
+            if (!isCompleteCacheIn(workerCacheRoot, name)) {
                 throw GradleException("Kotlin/Native produced an incomplete static cache for $name")
             }
-            dirty += name
+            val builtDir = cacheDir(workerCacheRoot, name, target)
+            val targetDir = cacheDir(staticCache, name, target)
+            moveDirectory(builtDir, targetDir)
+        } finally {
+            workerCacheRoot.deleteRecursively()
         }
+    }
+
+    private fun buildHostCacheCommand(
+        name: String,
+        item: Klib,
+        graph: Map<String, Klib>,
+        rank: Map<String, Int>,
+        cacheRoot: File,
+    ): List<String> {
+        val command = mutableListOf(
+            konanc.absolutePath,
+            "-target", target,
+        )
+        command += targetStaticCacheCompilerArgs(target)
+        if (releaseMode) {
+            command += "-Xbinary=smallBinary=true"
+        } else {
+            command += "-g"
+        }
+        command += listOf(
+            "-produce", "static_cache",
+            "-Xadd-cache=${item.path.absolutePath}",
+            "-Xcache-directory=${cacheRoot.absolutePath}",
+        )
+        transitiveDependencies(name, graph).sortedBy { rank.getValue(it) }.forEach { dependency ->
+            val dep = graph.getValue(dependency)
+            val depCache = cacheDir(staticCache, dependency, target)
+            if (!isCompleteCacheIn(staticCache, dependency)) {
+                throw GradleException("Dependency cache is missing: $dependency")
+            }
+            command += listOf(
+                "-library", dep.path.absolutePath,
+                "-Xcached-library=${dep.path.absolutePath},${depCache.absolutePath}",
+            )
+        }
+        return command
     }
 
     private fun buildModuleCache(
@@ -777,6 +909,47 @@ internal class NativeRuntimeLoaderPipeline(
         val sharedLibrary: File,
     )
 }
+
+private fun moveDirectory(source: File, target: File) {
+    target.deleteRecursively()
+    if (!source.renameTo(target)) {
+        source.copyRecursively(target, overwrite = true)
+        source.deleteRecursively()
+    }
+}
+
+internal fun staticCacheWorkerCount(
+    dirtyCount: Int,
+    availableProcessors: Int = Runtime.getRuntime().availableProcessors(),
+): Int = when {
+    dirtyCount <= 1 -> 1
+    availableProcessors >= 6 -> minOf(4, dirtyCount)
+    else -> minOf(availableProcessors.coerceIn(1, 3), dirtyCount)
+}
+
+internal fun readKlibManifest(canonical: File): Klib? = runCatching {
+    val properties = Properties()
+    if (canonical.isDirectory) {
+        val manifest = File(canonical, "default/manifest")
+        if (!manifest.isFile) return@runCatching null
+        manifest.inputStream().buffered().use(properties::load)
+    } else if (canonical.isFile) {
+        ZipFile(canonical).use { zip ->
+            val entry = zip.getEntry("default/manifest") ?: return@runCatching null
+            zip.getInputStream(entry).buffered().use(properties::load)
+        }
+    } else {
+        return@runCatching null
+    }
+    val name = properties.getProperty("unique_name")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: return@runCatching null
+    val depends = properties.getProperty("depends")
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.split(Regex("\\s+"))
+        .orEmpty()
+    Klib(name, canonical, depends)
+}.getOrNull()
 
 private val naturalVersionComparator = Comparator<String> { left, right ->
     val token = Regex("(\\d+)|([^\\d]+)")

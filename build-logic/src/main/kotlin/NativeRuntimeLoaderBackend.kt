@@ -1,5 +1,6 @@
 package dev.brahmkshatriya.runtimeloader.gradle
 
+import org.gradle.api.GradleException
 import java.io.File
 
 internal data class OpenWorldExportPolicy(
@@ -80,4 +81,33 @@ internal fun backendFor(target: String, konanHome: File): NativeRuntimeLoaderBac
     "mingw_x64" -> WindowsPeRuntimeLoaderBackend(konanHome)
     "macos_x64", "macos_arm64", "ios_arm64" -> AppleMachORuntimeLoaderBackend(target)
     else -> error("Kotlin/Native runtime-loader backend is not implemented for $target")
+}
+
+internal fun konanProgramOutputFile(output: File, defaultSuffix: String): File =
+    if (output.name.endsWith(defaultSuffix, ignoreCase = defaultSuffix == ".exe")) {
+        output
+    } else {
+        File(output.parentFile, "${output.name}$defaultSuffix")
+    }
+
+internal fun finalizeKonanProgramOutput(konanOutput: File, output: File) {
+    if (konanOutput == output) return
+    if (!konanOutput.isFile) {
+        throw GradleException("Expected Kotlin/Native host executable at ${konanOutput.absolutePath}")
+    }
+    output.delete()
+    if (!konanOutput.renameTo(output)) {
+        konanOutput.copyTo(output, overwrite = true)
+        konanOutput.delete()
+    }
+    output.setExecutable(true, false)
+    val dsym = File("${konanOutput.absolutePath}.dSYM")
+    if (dsym.exists()) {
+        val targetDsym = File("${output.absolutePath}.dSYM")
+        targetDsym.deleteRecursively()
+        if (!dsym.renameTo(targetDsym)) {
+            dsym.copyRecursively(targetDsym, overwrite = true)
+            dsym.deleteRecursively()
+        }
+    }
 }

@@ -7,6 +7,16 @@ on:
     tags:
       - 'v[0-9]*'
       - '[0-9]*'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish current configured version to Maven Central'
+        type: boolean
+        default: false
+      run_full_validation:
+        description: 'Run full 12-platform demo/integration matrix before publishing'
+        type: boolean
+        default: false
 
 concurrency:
   group: publish-runtime-loader-${{ github.ref }}
@@ -23,6 +33,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       release: ${{ steps.version.outputs.release }}
+      run_validation: ${{ steps.version.outputs.run_validation }}
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -40,9 +51,11 @@ jobs:
           fi
 
           release=false
+          run_validation=true
           version="$configured_version"
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             release=true
+            run_validation=false
             version="${GITHUB_REF_NAME#v}"
             if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z][0-9A-Za-z.-]*)?$ ]]; then
               echo "Tag must be a Maven version such as 0.1.0 or v0.1.0" >&2
@@ -51,6 +64,13 @@ jobs:
             if [[ "$version" != "$configured_version" ]]; then
               echo "Release tag version '$version' does not match configured version '$configured_version'" >&2
               exit 1
+            fi
+          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            release="${{ inputs.publish_release }}"
+            if [[ "$release" == "true" ]]; then
+              run_validation="${{ inputs.run_full_validation }}"
+            else
+              run_validation=true
             fi
           fi
 
@@ -62,10 +82,12 @@ jobs:
 
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "run_validation=$run_validation" >> "$GITHUB_OUTPUT"
 
   release-check:
     name: Validate release packaging
     needs: prepare
+    if: needs.prepare.outputs.run_validation == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -102,6 +124,7 @@ jobs:
   jvm:
     name: Validate JVM
     needs: prepare
+    if: needs.prepare.outputs.run_validation == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -141,6 +164,7 @@ jobs:
   wasm:
     name: Validate WasmJs
     needs: prepare
+    if: needs.prepare.outputs.run_validation == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -166,6 +190,7 @@ jobs:
   android:
     name: Validate Android
     needs: prepare
+    if: needs.prepare.outputs.run_validation == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -210,6 +235,7 @@ jobs:
   linux-x64:
     name: Validate Linux x64
     needs: prepare
+    if: needs.prepare.outputs.run_validation == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -222,6 +248,19 @@ jobs:
           java-version: '21'
 
       - uses: gradle/actions/setup-gradle@v6
+
+      - name: Cache Kotlin/Native toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ runner.arch }}-kotlin-2.5.0
+
+      - name: Cache SDL3 3.4.10
+        id: sdl3-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/sdl3-3.4.10
+          key: sdl3-linux-x64-3.4.10
 
       - name: Install Linux desktop dependencies
         shell: bash
@@ -261,24 +300,28 @@ jobs:
             xvfb \
             zlib1g-dev
 
-          sdl_archive="$RUNNER_TEMP/SDL3-3.4.10.tar.gz"
-          curl --fail --location --silent --show-error \
-            --output "$sdl_archive" \
-            https://github.com/libsdl-org/SDL/releases/download/release-3.4.10/SDL3-3.4.10.tar.gz
-          echo '12b34280415ec8418c864408b93d008a20a6530687ee613d60bfbd20411f2785  '"$sdl_archive" | sha256sum --check
-          tar --extract --gzip --file "$sdl_archive" --directory "$RUNNER_TEMP"
-          cmake \
-            -S "$RUNNER_TEMP/SDL3-3.4.10" \
-            -B "$RUNNER_TEMP/SDL3-build" \
-            -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX=/usr \
-            -DSDL_SHARED=ON \
-            -DSDL_STATIC=OFF \
-            -DSDL_TEST_LIBRARY=OFF \
-            -DSDL_TESTS=OFF
-          cmake --build "$RUNNER_TEMP/SDL3-build" --parallel 2
-          sudo cmake --install "$RUNNER_TEMP/SDL3-build"
+          sdl_prefix="$HOME/.cache/sdl3-3.4.10"
+          if [[ "${{ steps.sdl3-cache.outputs.cache-hit }}" != "true" ]]; then
+            sdl_archive="$RUNNER_TEMP/SDL3-3.4.10.tar.gz"
+            curl --fail --location --silent --show-error \
+              --output "$sdl_archive" \
+              https://github.com/libsdl-org/SDL/releases/download/release-3.4.10/SDL3-3.4.10.tar.gz
+            echo '12b34280415ec8418c864408b93d008a20a6530687ee613d60bfbd20411f2785  '"$sdl_archive" | sha256sum --check
+            tar --extract --gzip --file "$sdl_archive" --directory "$RUNNER_TEMP"
+            cmake \
+              -S "$RUNNER_TEMP/SDL3-3.4.10" \
+              -B "$RUNNER_TEMP/SDL3-build" \
+              -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_INSTALL_PREFIX="$sdl_prefix" \
+              -DSDL_SHARED=ON \
+              -DSDL_STATIC=OFF \
+              -DSDL_TEST_LIBRARY=OFF \
+              -DSDL_TESTS=OFF
+            cmake --build "$RUNNER_TEMP/SDL3-build" --parallel "$(nproc)"
+            cmake --install "$RUNNER_TEMP/SDL3-build"
+          fi
+          sudo cp -a "$sdl_prefix/." /usr/
           sudo ldconfig
 
       - name: Run Linux runtime-loader integration tests
@@ -309,6 +352,7 @@ jobs:
   linux-arm64-build:
     name: Build Linux arm64 runtime fixture
     needs: prepare
+    if: needs.prepare.outputs.run_validation == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -321,6 +365,12 @@ jobs:
           java-version: '21'
 
       - uses: gradle/actions/setup-gradle@v6
+
+      - name: Cache Kotlin/Native toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ runner.arch }}-kotlin-2.5.0
 
       - name: Cross-build Linux arm64 runtime-loader fixture
         shell: bash
@@ -384,6 +434,7 @@ jobs:
   extension-store:
     name: Validate extension store packaging
     needs: prepare
+    if: needs.prepare.outputs.run_validation == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -396,6 +447,19 @@ jobs:
           java-version: '21'
 
       - uses: gradle/actions/setup-gradle@v6
+
+      - name: Cache Kotlin/Native toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ runner.arch }}-kotlin-2.5.0
+
+      - name: Cache SDL3 3.4.10
+        id: sdl3-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/sdl3-3.4.10
+          key: sdl3-linux-x64-3.4.10
 
       - uses: android-actions/setup-android@v4
         name: Set up Android SDK
@@ -438,24 +502,28 @@ jobs:
             wayland-protocols \
             zlib1g-dev
 
-          sdl_archive="$RUNNER_TEMP/SDL3-3.4.10.tar.gz"
-          curl --fail --location --silent --show-error \
-            --output "$sdl_archive" \
-            https://github.com/libsdl-org/SDL/releases/download/release-3.4.10/SDL3-3.4.10.tar.gz
-          echo '12b34280415ec8418c864408b93d008a20a6530687ee613d60bfbd20411f2785  '"$sdl_archive" | sha256sum --check
-          tar --extract --gzip --file "$sdl_archive" --directory "$RUNNER_TEMP"
-          cmake \
-            -S "$RUNNER_TEMP/SDL3-3.4.10" \
-            -B "$RUNNER_TEMP/SDL3-build" \
-            -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX=/usr \
-            -DSDL_SHARED=ON \
-            -DSDL_STATIC=OFF \
-            -DSDL_TEST_LIBRARY=OFF \
-            -DSDL_TESTS=OFF
-          cmake --build "$RUNNER_TEMP/SDL3-build" --parallel 2
-          sudo cmake --install "$RUNNER_TEMP/SDL3-build"
+          sdl_prefix="$HOME/.cache/sdl3-3.4.10"
+          if [[ "${{ steps.sdl3-cache.outputs.cache-hit }}" != "true" ]]; then
+            sdl_archive="$RUNNER_TEMP/SDL3-3.4.10.tar.gz"
+            curl --fail --location --silent --show-error \
+              --output "$sdl_archive" \
+              https://github.com/libsdl-org/SDL/releases/download/release-3.4.10/SDL3-3.4.10.tar.gz
+            echo '12b34280415ec8418c864408b93d008a20a6530687ee613d60bfbd20411f2785  '"$sdl_archive" | sha256sum --check
+            tar --extract --gzip --file "$sdl_archive" --directory "$RUNNER_TEMP"
+            cmake \
+              -S "$RUNNER_TEMP/SDL3-3.4.10" \
+              -B "$RUNNER_TEMP/SDL3-build" \
+              -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_INSTALL_PREFIX="$sdl_prefix" \
+              -DSDL_SHARED=ON \
+              -DSDL_STATIC=OFF \
+              -DSDL_TEST_LIBRARY=OFF \
+              -DSDL_TESTS=OFF
+            cmake --build "$RUNNER_TEMP/SDL3-build" --parallel "$(nproc)"
+            cmake --install "$RUNNER_TEMP/SDL3-build"
+          fi
+          sudo cp -a "$sdl_prefix/." /usr/
           sudo ldconfig
 
       - name: Package the external extension store
@@ -470,6 +538,7 @@ jobs:
   windows-build:
     name: Build Windows x64 runtime artifacts
     needs: prepare
+    if: needs.prepare.outputs.run_validation == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -482,6 +551,12 @@ jobs:
           java-version: '21'
 
       - uses: gradle/actions/setup-gradle@v6
+
+      - name: Cache Kotlin/Native toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ runner.arch }}-kotlin-2.5.0
 
       - name: Install LLVM tools for MinGW cache processing
         shell: bash
@@ -544,6 +619,7 @@ jobs:
   macos-arm64:
     name: Validate macOS arm64
     needs: prepare
+    if: needs.prepare.outputs.run_validation == 'true'
     runs-on: macos-15
     timeout-minutes: 120
     steps:
@@ -557,6 +633,19 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
+      - name: Cache Kotlin/Native toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ runner.arch }}-kotlin-2.5.0
+
+      - name: Cache SDL3 3.4.10 framework
+        id: sdl3-macos-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/sdl3-macos-3.4.10
+          key: sdl3-macos-3.4.10
+
       - name: Verify Xcode
         shell: bash
         run: |
@@ -569,29 +658,32 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          dmg="$RUNNER_TEMP/SDL3-3.4.10.dmg"
-          mountpoint="$RUNNER_TEMP/SDL3-mount"
-          framework_dir="$RUNNER_TEMP/Frameworks"
-          curl --fail --location --silent --show-error \
-            --output "$dmg" \
-            https://github.com/libsdl-org/SDL/releases/download/release-3.4.10/SDL3-3.4.10.dmg
-          printf '%s  %s\n' \
-            36f78737dcd13a6e47ee066a6e460501a3de7fca678fe97fc3deab7d5ebc8b0f \
-            "$dmg" | shasum -a 256 --check
-          mkdir -p "$mountpoint" "$framework_dir"
-          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mountpoint"
-          trap 'hdiutil detach "$mountpoint" >/dev/null 2>&1 || true' EXIT
-          sdl_framework="$(
-            find -L "$mountpoint" -type d -name SDL3.framework -path '*macos*' -print -quit 2>/dev/null || true
-          )"
-          if [[ -z "$sdl_framework" || ! -d "$sdl_framework" ]]; then
-            echo "The macOS SDL3.framework slice was not found inside the SDL release DMG" >&2
-            find "$mountpoint" -maxdepth 4 -print >&2
-            exit 1
+          framework_dir="$HOME/.cache/sdl3-macos-3.4.10"
+          if [[ "${{ steps.sdl3-macos-cache.outputs.cache-hit }}" != "true" || ! -d "$framework_dir/SDL3.framework" ]]; then
+            dmg="$RUNNER_TEMP/SDL3-3.4.10.dmg"
+            mountpoint="$RUNNER_TEMP/SDL3-mount"
+            curl --fail --location --silent --show-error \
+              --output "$dmg" \
+              https://github.com/libsdl-org/SDL/releases/download/release-3.4.10/SDL3-3.4.10.dmg
+            printf '%s  %s\n' \
+              36f78737dcd13a6e47ee066a6e460501a3de7fca678fe97fc3deab7d5ebc8b0f \
+              "$dmg" | shasum -a 256 --check
+            mkdir -p "$mountpoint" "$framework_dir"
+            hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mountpoint"
+            trap 'hdiutil detach "$mountpoint" >/dev/null 2>&1 || true' EXIT
+            sdl_framework="$(
+              find -L "$mountpoint" -type d -name SDL3.framework -path '*macos*' -print -quit 2>/dev/null || true
+            )"
+            if [[ -z "$sdl_framework" || ! -d "$sdl_framework" ]]; then
+              echo "The macOS SDL3.framework slice was not found inside the SDL release DMG" >&2
+              find "$mountpoint" -maxdepth 4 -print >&2
+              exit 1
+            fi
+            rm -rf "$framework_dir/SDL3.framework"
+            cp -R "$sdl_framework" "$framework_dir/"
+            hdiutil detach "$mountpoint"
+            trap - EXIT
           fi
-          cp -R "$sdl_framework" "$framework_dir/"
-          hdiutil detach "$mountpoint"
-          trap - EXIT
           echo "COMPOSE_MACOS_SDL_FRAMEWORK_DIR=$framework_dir" >> "$GITHUB_ENV"
 
       - name: Run macOS arm64 Mach-O runtime smoke
@@ -607,6 +699,7 @@ jobs:
   ios:
     name: Validate iOS arm64
     needs: prepare
+    if: needs.prepare.outputs.run_validation == 'true'
     runs-on: macos-15
     timeout-minutes: 120
     steps:
@@ -619,6 +712,12 @@ jobs:
           java-version: '21'
 
       - uses: gradle/actions/setup-gradle@v6
+
+      - name: Cache Kotlin/Native toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ runner.arch }}-kotlin-2.5.0
 
       - name: Verify Xcode
         shell: bash
@@ -650,6 +749,7 @@ jobs:
   ios-simulator-arm64:
     name: Validate iOS Simulator arm64
     needs: prepare
+    if: needs.prepare.outputs.run_validation == 'true'
     runs-on: macos-15
     timeout-minutes: 120
     steps:
@@ -662,6 +762,12 @@ jobs:
           java-version: '21'
 
       - uses: gradle/actions/setup-gradle@v6
+
+      - name: Cache Kotlin/Native toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ runner.arch }}-kotlin-2.5.0
 
       - name: Verify Xcode and arm64 runner
         shell: bash
@@ -682,7 +788,12 @@ jobs:
 
   publish-maven:
     name: Publish Maven Central
-    if: needs.prepare.outputs.release == 'true'
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.release == 'true' &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled')
     needs:
       - prepare
       - release-check
@@ -709,6 +820,12 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
+      - name: Cache Kotlin/Native toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ runner.arch }}-kotlin-2.5.0
+
       - uses: android-actions/setup-android@v4
         name: Set up Android SDK
 
@@ -717,6 +834,14 @@ jobs:
         run: |
           set -euo pipefail
           sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+
+      - name: Run fast pre-publish library and plugin tests
+        if: needs.prepare.outputs.run_validation != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon --stacktrace :runtime-loader:check
+          ./gradlew -p build-logic --no-daemon --stacktrace test validatePlugins
 
       - name: Restore Gradle properties and signing key
         shell: bash

@@ -214,7 +214,9 @@ internal class LinuxElfRuntimeLoaderBackend(
         releaseMode: Boolean,
     ): File {
         output.parentFile.mkdirs()
+        val konanOutput = konanProgramOutputFile(output, ".kexe")
         output.delete()
+        if (konanOutput != output) konanOutput.delete()
         val command = mutableListOf(konanc.absolutePath)
         if (releaseMode) {
             command += "-Xbinary=smallBinary=true"
@@ -231,7 +233,7 @@ internal class LinuxElfRuntimeLoaderBackend(
             "-Xpre-link-caches=disable",
             "-linker-option", "-Wl,--export-dynamic",
             "-linker-option", "-Wl,--as-needed",
-            "-output", output.absolutePath,
+            "-output", konanOutput.absolutePath,
         )
         if (target == "linux_arm64" || releaseMode) {
             command += listOf("-linker-option", "-Wl,--gc-sections")
@@ -260,6 +262,7 @@ internal class LinuxElfRuntimeLoaderBackend(
         } else {
             runCommand(command)
         }
+        finalizeKonanProgramOutput(konanOutput, output)
         if (releaseMode) {
             stripElf(output, "--strip-all", log)
         }

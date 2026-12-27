@@ -293,7 +293,9 @@ internal class AppleMachORuntimeLoaderBackend(
             )
         }
 
+        val konanOutput = konanProgramOutputFile(output, ".kexe")
         output.delete()
+        if (konanOutput != output) konanOutput.delete()
         val openWorld = moduleLibraries.isEmpty()
         val moduleImports = if (openWorld) emptySet() else moduleLibraries.flatMapTo(linkedSetOf(), ::undefinedSymbols)
         val hostDefinitions = order.flatMapTo(linkedSetOf()) { name ->
@@ -312,7 +314,7 @@ internal class AppleMachORuntimeLoaderBackend(
             "-target", target,
             "-Xmulti-platform",
             "-Xpre-link-caches=disable",
-            "-output", output.absolutePath,
+            "-output", konanOutput.absolutePath,
         )
         // Kotlin/Native mangled symbol names contain '#'. Apple's exported-symbol list parser
         // treats lines beginning with '#' as comments and, in practice, also tokenizes these
@@ -331,6 +333,7 @@ internal class AppleMachORuntimeLoaderBackend(
             else "linking macOS/Mach-O host with ${requiredExports.size} module-required process exports"
         )
         runCommand(command)
+        finalizeKonanProgramOutput(konanOutput, output)
         return output
     }
 

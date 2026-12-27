@@ -271,7 +271,9 @@ internal class WindowsPeRuntimeLoaderBackend(
         releaseMode: Boolean,
     ): File {
         output.parentFile.mkdirs()
+        val konanOutput = konanProgramOutputFile(output, ".exe")
         output.delete()
+        if (konanOutput != output) konanOutput.delete()
         val temporaryFiles = File(output.parentFile, "konan-link-temp").apply {
             deleteRecursively()
             mkdirs()
@@ -298,7 +300,7 @@ internal class WindowsPeRuntimeLoaderBackend(
             // of the same C++ ABI definitions. Suppress only that implicit driver library and keep
             // the explicit shared libstdc++ dependency used by the Compose desktop stack.
             "-linker-option", "-nostdlib++",
-            "-output", output.absolutePath,
+            "-output", konanOutput.absolutePath,
         )
         linkDirectories.forEach { directory ->
             command += listOf("-linker-option", "-L${directory.absolutePath}")
@@ -326,7 +328,7 @@ internal class WindowsPeRuntimeLoaderBackend(
         // --gc-sections can discard host symbols referenced only by dynamic modules. Include pure
         // cache and bridge-object definitions as export candidates; the final .def roots exactly
         // the subset imported by extension DLLs (or prioritized ABI exports in open-world mode).
-        val hostDefinitionKinds = definedSymbolKinds(output).toMutableMap()
+        val hostDefinitionKinds = definedSymbolKinds(konanOutput).toMutableMap()
         order.asSequence()
             .filterNot(::isNativeInteropCache)
             .mapNotNull { name -> cacheArchive(hybridCache, name, target) }
@@ -367,6 +369,7 @@ internal class WindowsPeRuntimeLoaderBackend(
         val importLibrary = importLibraryFor(output).apply { delete() }
 
         output.delete()
+        if (konanOutput != output) konanOutput.delete()
         temporaryFiles.deleteRecursively()
         temporaryFiles.mkdirs()
         val finalCommand = buildList {
@@ -381,6 +384,7 @@ internal class WindowsPeRuntimeLoaderBackend(
                 "and import library ${importLibrary.name}"
         )
         runCommand(finalCommand)
+        finalizeKonanProgramOutput(konanOutput, output)
         if (!importLibrary.isFile) {
             throw GradleException("Windows host linker did not produce import library: $importLibrary")
         }
