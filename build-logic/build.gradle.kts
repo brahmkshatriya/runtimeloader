@@ -32,6 +32,8 @@ kotlin {
     jvmToolchain(21)
 }
 
+val testPluginRuntime = configurations.create("testPluginRuntime")
+
 dependencies {
     // Runtime Loader intentionally supports one KGP/Kotlin/Native toolchain in the 0.2.x line.
     // Do not publish KGP as a transitive plugin dependency: consumers own their Kotlin plugin.
@@ -39,6 +41,18 @@ dependencies {
     implementation("org.ow2.asm:asm:9.9")
     implementation("org.ow2.asm:asm-tree:9.9")
     implementation(localGroovy())
+    testPluginRuntime("org.jetbrains.kotlin:kotlin-gradle-plugin:2.5.0")
+    testImplementation(gradleTestKit())
+    testImplementation(kotlin("test-junit5"))
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+tasks.pluginUnderTestMetadata {
+    pluginClasspath.from(testPluginRuntime)
+}
+
+tasks.test {
+    useJUnitPlatform()
 }
 
 gradlePlugin {

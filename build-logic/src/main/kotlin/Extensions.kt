@@ -2,6 +2,7 @@ package dev.brahmkshatriya.runtimeloader.gradle
 
 import org.gradle.api.Action
 import org.gradle.api.artifacts.ProjectDependency
+import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.model.ObjectFactory
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.MapProperty
@@ -103,4 +104,28 @@ abstract class RuntimeLoaderHostExtension @Inject constructor(objects: ObjectFac
      */
     val openWorldExcludeSymbols: ListProperty<String> =
         objects.listProperty(String::class.java).convention(emptyList())
+
+    /**
+     * Optional directory where each target's generated `host-sdk.properties` is exported under
+     * `<hostSdkExportDirectory>/<targetName>/host-sdk.properties` for separately built external
+     * module repositories.
+     */
+    val hostSdkExportDirectory: DirectoryProperty = objects.directoryProperty()
+
+    /**
+     * When `true` and the host project configures Compose Multiplatform resources
+     * (`<targetName>AggregateResources`), automatically stages aggregated resources into
+     * `build/runtime-loader/<targetName>/out/resources` and sets `COMPOSE_RESOURCE_ROOT` for host
+     * run tasks.
+     */
+    val stageComposeResources: Property<Boolean> =
+        objects.property(Boolean::class.java).convention(true)
+
+    /** Optional command-line arguments passed to standalone `runtimeLoaderNativeRun<Target>` tasks. */
+    val runArguments: ListProperty<String> =
+        objects.listProperty(String::class.java).convention(emptyList())
+
+    /** Optional environment variables passed to standalone `runtimeLoaderNativeRun<Target>` tasks. */
+    val runEnvironment: MapProperty<String, String> =
+        objects.mapProperty(String::class.java, String::class.java).convention(emptyMap())
 }

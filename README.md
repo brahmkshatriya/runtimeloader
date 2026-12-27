@@ -274,6 +274,17 @@ runtimeLoaderNativeBuildIosArm64
 
 If the host project contains multiple supported Native targets, Runtime Loader can infer them automatically. You normally do not need to set `runtimeLoaderHost.target` yourself.
 
+For standalone open-world hosts (`openWorld.set(true)`), the host plugin also registers target run tasks (`runtimeLoaderNativeRunLinuxX64`, `runtimeLoaderNativeRunMingwX64`, `runtimeLoaderNativeRunMacosArm64`, etc., plus the host-target `runtimeLoaderNativeRun` alias), automatically stages Compose Multiplatform resources when `<targetName>AggregateResources` exists (disable with `stageComposeResources.set(false)`), inherits Compose Native linker defaults when `dev.brahmkshatriya.compose` is applied, and optionally exports each target's `host-sdk.properties` via `hostSdkExportDirectory`:
+
+```kotlin
+runtimeLoaderHost {
+    openWorld.set(true)
+    releaseMode.set(true)
+    entryPoint.set("com.example.app.main")
+    hostSdkExportDirectory.set(file("${System.getProperty("user.home")}/.example/native-host-sdk"))
+}
+```
+
 ## What Runtime Loader does not provide
 
 Runtime Loader intentionally does not define:

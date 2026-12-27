@@ -7,10 +7,12 @@ import org.gradle.api.artifacts.component.ModuleComponentSelector
 import org.gradle.api.Project
 import org.gradle.api.Task
 import org.gradle.api.file.Directory
+import org.gradle.api.file.FileCollection
 import org.gradle.api.file.RegularFile
 import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.Copy
 import org.gradle.api.tasks.Delete
+import org.gradle.api.tasks.Exec
 import org.gradle.api.tasks.JavaExec
 import org.gradle.api.tasks.TaskProvider
 import org.gradle.api.tasks.bundling.Jar
@@ -65,7 +67,7 @@ class RuntimeLoaderHostPlugin : Plugin<Project> {
             }
         val runAlias = project.tasks.register("runtimeLoaderNativeRun", DefaultTask::class.java) {
             group = "runtime loader"
-            description = "Run the registered module when exactly one module targets this host."
+            description = "Run the open-world host or the registered module when exactly one runnable target applies."
         }
         project.tasks.register("runtimeLoaderNativeClean", Delete::class.java) {
             group = "runtime loader"
@@ -323,7 +325,7 @@ class RuntimeLoaderHostPlugin : Plugin<Project> {
             )
         }
 
-        configureRunAlias(tasks, currentTargets, currentRunTasks)
+        configureRunAlias(tasks, specs, currentTargets, currentRunTasks)
     }
 
     private fun configureNativeTarget(
@@ -391,7 +393,33 @@ class RuntimeLoaderHostPlugin : Plugin<Project> {
                 )
             }
 
-        configureNativeTargetPlatformExtras(project, targetName, targetBuild)
+        configureNativeTargetPlatformExtras(project, targetName, targetSuffix, targetBuild)
+        val stageResourcesTask = configureComposeResourcesStaging(
+            project = project,
+            extension = extension,
+            targetName = targetName,
+            targetSuffix = targetSuffix,
+            targetBuild = targetBuild,
+            outDirProvider = outDirProvider,
+        )
+        configureHostSdkExport(
+            project = project,
+            extension = extension,
+            targetName = targetName,
+            targetSuffix = targetSuffix,
+            targetBuild = targetBuild,
+            outDirProvider = outDirProvider,
+        )
+        val standaloneRunTask = configureStandaloneHostRunTask(
+            project = project,
+            extension = extension,
+            targetName = targetName,
+            targetSuffix = targetSuffix,
+            targetBuild = targetBuild,
+            stageResourcesTask = stageResourcesTask,
+            outDirProvider = outDirProvider,
+            executableFile = executableFile,
+        )
 
         tasks.buildEveryTarget.configure { dependsOn(targetBuild) }
         if (legacyTarget != null || declaredTargets.isNotEmpty() || isCurrentNativeHostTarget(targetName)) {
@@ -399,7 +427,11 @@ class RuntimeLoaderHostPlugin : Plugin<Project> {
         }
 
         if (isCurrentNativeHostTarget(targetName)) {
-            tasks.check.configure { dependsOn(tasks.integrationAll) }
+            if (specs.isNotEmpty()) {
+                tasks.check.configure { dependsOn(tasks.integrationAll) }
+            } else if (standaloneRunTask != null) {
+                currentRunTasks += standaloneRunTask
+            }
             configureNativeTargetVerification(
                 project = project,
                 extension = extension,
@@ -407,6 +439,7 @@ class RuntimeLoaderHostPlugin : Plugin<Project> {
                 tasks = tasks,
                 targetName = targetName,
                 targetBuild = targetBuild,
+                stageResourcesTask = stageResourcesTask,
                 outDirProvider = outDirProvider,
                 executableFile = executableFile,
                 hostManifest = hostManifest,
@@ -457,8 +490,9 @@ class RuntimeLoaderHostPlugin : Plugin<Project> {
         executableName.set(outputName)
         nativeLinkerOptions.set(
             project.provider {
-                extension.linkerOptions.get() +
+                val userOptions = extension.linkerOptions.get() +
                     extension.targetLinkerOptions.orNull.orEmpty()[targetName].orEmpty()
+                userOptions + composeNativeDefaultLinkerOptions(project, targetName, userOptions)
             }
         )
         workDirectory.set(workDirProvider)
@@ -502,28 +536,15 @@ class RuntimeLoaderHostPlugin : Plugin<Project> {
     private fun configureNativeTargetPlatformExtras(
         project: Project,
         targetName: String,
+        targetSuffix: String,
         targetBuild: TaskProvider<BuildNativeRuntimeLoaderTask>,
     ) {
-        if (targetName.startsWith("linux") && isCurrentNativeHostTarget(targetName)) {
-            val systemLibraryDirectories = buildList {
-                add("/usr/lib")
-                when (targetName) {
-                    "linuxX64" -> addAll(
-                        listOf(
-                            "/usr/lib/x86_64-linux-gnu",
-                            "/lib/x86_64-linux-gnu",
-                        )
-                    )
-                    "linuxArm64" -> addAll(
-                        listOf(
-                            "/usr/lib/aarch64-linux-gnu",
-                            "/lib/aarch64-linux-gnu",
-                        )
-                    )
-                }
-            }.filter { project.file(it).isDirectory }
+        val composeNativeDirectories = composeNativeLibraryDirectories(project, targetSuffix)
+        val systemLibraryDirectories = defaultNativeLibraryDirectories(project, targetName)
+        val combinedDirectories = (composeNativeDirectories + systemLibraryDirectories).distinct()
+        if (combinedDirectories.isNotEmpty()) {
             targetBuild.configure {
-                nativeLinkDirectories.addAll(systemLibraryDirectories)
+                nativeLinkDirectories.addAll(combinedDirectories)
             }
         }
 
@@ -556,6 +577,121 @@ class RuntimeLoaderHostPlugin : Plugin<Project> {
         }
     }
 
+    private fun composeNativeDefaultLinkerOptions(
+        project: Project,
+        targetName: String,
+        userOptions: List<String>,
+    ): List<String> {
+        if (project.extensions.findByName("composeNativeApplication") == null) return emptyList()
+        return when {
+            targetName.startsWith("linux") && "-lEGL" !in userOptions -> listOf("-lEGL")
+            targetName.startsWith("macos") && userOptions.none { it == "-lSDL3" || it == "SDL3" } ->
+                listOf("-lSDL3")
+            else -> emptyList()
+        }
+    }
+
+    private fun composeNativeLibraryDirectories(
+        project: Project,
+        targetSuffix: String,
+    ): List<String> {
+        val composeNative = project.extensions.findByName("composeNativeApplication") ?: return emptyList()
+        val getterName = "get${targetSuffix}LibraryDirectories"
+        val getter = composeNative.javaClass.methods.firstOrNull {
+            it.name == getterName && it.parameterCount == 0
+        } ?: return emptyList()
+        val collection = getter.invoke(composeNative) as? FileCollection ?: return emptyList()
+        return collection.files.filter { it.isDirectory }.map { it.absolutePath }
+    }
+
+    private fun defaultNativeLibraryDirectories(
+        project: Project,
+        targetName: String,
+    ): List<String> {
+        if (!isCurrentNativeHostTarget(targetName)) return emptyList()
+        val candidates = when (targetName) {
+            "linuxX64" -> listOf("/usr/lib", "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu")
+            "linuxArm64" -> listOf("/usr/lib", "/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu")
+            "macosArm64" -> listOf("/opt/homebrew/opt/sdl3/lib", "/opt/homebrew/lib")
+            "macosX64" -> listOf("/usr/local/opt/sdl3/lib", "/usr/local/lib")
+            else -> emptyList()
+        }
+        return candidates.filter { project.file(it).isDirectory }
+    }
+
+    private fun configureComposeResourcesStaging(
+        project: Project,
+        extension: RuntimeLoaderHostExtension,
+        targetName: String,
+        targetSuffix: String,
+        targetBuild: TaskProvider<BuildNativeRuntimeLoaderTask>,
+        outDirProvider: Provider<Directory>,
+    ): TaskProvider<Copy>? {
+        if (!extension.stageComposeResources.get()) return null
+        val aggregateTaskName = "${targetName}AggregateResources"
+        if (project.tasks.findByName(aggregateTaskName) == null) return null
+        val stageTask = project.tasks.register(
+            "runtimeLoaderStageResources$targetSuffix",
+            Copy::class.java,
+        ) {
+            group = "runtime loader"
+            description = "Stage Compose Multiplatform resources for Runtime Loader target $targetName."
+            dependsOn(targetBuild, aggregateTaskName)
+            from(project.layout.buildDirectory.dir("kotlin-multiplatform-resources/aggregated-resources/$targetName"))
+            into(outDirProvider.map { it.dir("resources") })
+        }
+        targetBuild.configure { finalizedBy(stageTask) }
+        return stageTask
+    }
+
+    private fun configureHostSdkExport(
+        project: Project,
+        extension: RuntimeLoaderHostExtension,
+        targetName: String,
+        targetSuffix: String,
+        targetBuild: TaskProvider<BuildNativeRuntimeLoaderTask>,
+        outDirProvider: Provider<Directory>,
+    ) {
+        if (!extension.hostSdkExportDirectory.isPresent) return
+        val exportTask = project.tasks.register(
+            "runtimeLoaderExportHostSdk$targetSuffix",
+            Copy::class.java,
+        ) {
+            group = "runtime loader"
+            description = "Export host-sdk.properties for Runtime Loader target $targetName."
+            dependsOn(targetBuild)
+            from(outDirProvider.map { it.file("host-sdk.properties") })
+            into(extension.hostSdkExportDirectory.map { it.dir(targetName) })
+        }
+        targetBuild.configure { finalizedBy(exportTask) }
+    }
+
+    private fun configureStandaloneHostRunTask(
+        project: Project,
+        extension: RuntimeLoaderHostExtension,
+        targetName: String,
+        targetSuffix: String,
+        targetBuild: TaskProvider<BuildNativeRuntimeLoaderTask>,
+        stageResourcesTask: TaskProvider<Copy>?,
+        outDirProvider: Provider<Directory>,
+        executableFile: Provider<RegularFile>,
+    ): TaskProvider<Exec>? {
+        if (!extension.openWorld.get() || targetName == "iosArm64") return null
+        return project.tasks.register("runtimeLoaderNativeRun$targetSuffix", Exec::class.java) {
+            group = "runtime loader"
+            description = "Run the open-world Runtime Loader native host executable for $targetName."
+            dependsOn(targetBuild)
+            if (stageResourcesTask != null) {
+                dependsOn(stageResourcesTask)
+                environment("COMPOSE_RESOURCE_ROOT", outDirProvider.get().dir("resources").asFile.absolutePath)
+            }
+            executable = executableFile.get().asFile.absolutePath
+            workingDir = outDirProvider.get().asFile
+            args(extension.runArguments.get())
+            environment(extension.runEnvironment.get())
+        }
+    }
+
     private fun configureNativeTargetVerification(
         project: Project,
         extension: RuntimeLoaderHostExtension,
@@ -563,6 +699,7 @@ class RuntimeLoaderHostPlugin : Plugin<Project> {
         tasks: NativeHostTasks,
         targetName: String,
         targetBuild: TaskProvider<BuildNativeRuntimeLoaderTask>,
+        stageResourcesTask: TaskProvider<Copy>?,
         outDirProvider: Provider<Directory>,
         executableFile: Provider<RegularFile>,
         hostManifest: Provider<RegularFile>,
@@ -646,6 +783,7 @@ class RuntimeLoaderHostPlugin : Plugin<Project> {
                 group = "runtime loader"
                 description = "Run runtime-loader module '${spec.id}' on $targetName."
                 dependsOn(targetBuild)
+                if (stageResourcesTask != null) dependsOn(stageResourcesTask)
                 executable.set(executableFile)
                 sharedLibrary.set(moduleFile)
             }
@@ -655,13 +793,16 @@ class RuntimeLoaderHostPlugin : Plugin<Project> {
 
     private fun configureRunAlias(
         tasks: NativeHostTasks,
+        specs: List<RegisteredRuntimeLoaderModule>,
         currentTargets: List<String>,
         currentRunTasks: List<Any>,
     ) {
-        if (currentTargets.isEmpty() || currentRunTasks.isEmpty()) {
+        if (currentTargets.isEmpty() || specs.isEmpty()) {
             tasks.smokeAll.configure { enabled = false }
             tasks.verifyAll.configure { enabled = false }
             tasks.integrationAll.configure { enabled = false }
+        }
+        if (currentTargets.isEmpty() || currentRunTasks.isEmpty()) {
             tasks.runAlias.configure { enabled = false }
         } else if (currentRunTasks.size == 1) {
             tasks.runAlias.configure { dependsOn(currentRunTasks.single()) }

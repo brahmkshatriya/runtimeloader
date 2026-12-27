@@ -230,6 +230,7 @@ internal class LinuxElfRuntimeLoaderBackend(
             "-Xmulti-platform",
             "-Xpre-link-caches=disable",
             "-linker-option", "-Wl,--export-dynamic",
+            "-linker-option", "-Wl,--as-needed",
             "-output", output.absolutePath,
         )
         if (target == "linux_arm64" || releaseMode) {
