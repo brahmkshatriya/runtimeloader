@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.3
+
+Open-world Native host run/staging ergonomics and Linux ELF `--as-needed` linking.
+
+- Register `runtimeLoaderNativeRun<Target>` (and host-target `runtimeLoaderNativeRun`) tasks for standalone open-world Native hosts, automatically stage Compose Multiplatform resources when `<targetName>AggregateResources` exists, inherit Compose Native linker defaults, and support optional `hostSdkExportDirectory` export.
+- Pass `-Wl,--as-needed` during Linux ELF host linking so unreferenced transitive shared libraries are not recorded in `DT_NEEDED`.
+
 ## 0.2.2
 
 Pass `-no-default-libs` alongside `-nostdlib` during Native host linking.
