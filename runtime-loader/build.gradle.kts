@@ -44,30 +44,33 @@ kotlin {
         jvmTest.dependencies {
             implementation(kotlin("test-junit"))
         }
-        linuxX64Main {
+        val nativeMain = create("nativeMain") {
+            dependsOn(commonMain.get())
             kotlin.srcDir("src/nativeShared/kotlin")
-            kotlin.srcDir("src/posixDynamicMain/kotlin")
+        }
+        val posixDynamicMain = create("posixDynamicMain") {
+            dependsOn(nativeMain)
+        }
+        val iosMain = create("iosMain") {
+            dependsOn(posixDynamicMain)
+        }
+        linuxX64Main {
+            dependsOn(posixDynamicMain)
         }
         linuxArm64Main {
-            kotlin.srcDir("src/nativeShared/kotlin")
-            kotlin.srcDir("src/posixDynamicMain/kotlin")
+            dependsOn(posixDynamicMain)
         }
         mingwX64Main {
-            kotlin.srcDir("src/nativeShared/kotlin")
+            dependsOn(nativeMain)
         }
         macosArm64Main {
-            kotlin.srcDir("src/nativeShared/kotlin")
-            kotlin.srcDir("src/posixDynamicMain/kotlin")
+            dependsOn(posixDynamicMain)
         }
         iosArm64Main {
-            kotlin.srcDir("src/nativeShared/kotlin")
-            kotlin.srcDir("src/posixDynamicMain/kotlin")
-            kotlin.srcDir("src/iosMain/kotlin")
+            dependsOn(iosMain)
         }
         iosSimulatorArm64Main {
-            kotlin.srcDir("src/nativeShared/kotlin")
-            kotlin.srcDir("src/posixDynamicMain/kotlin")
-            kotlin.srcDir("src/iosMain/kotlin")
+            dependsOn(iosMain)
         }
     }
 }

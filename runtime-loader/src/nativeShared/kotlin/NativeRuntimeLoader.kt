@@ -17,6 +17,10 @@ import platform.posix.fclose
 import platform.posix.fgets
 import platform.posix.fopen
 
+internal expect fun openNativeLibrary(path: String): COpaquePointer
+
+internal expect fun resolveNativeSymbol(library: COpaquePointer, name: String): COpaquePointer
+
 public data class NativeModuleMetadata(
     public val formatVersion: Int,
     public val moduleId: String,

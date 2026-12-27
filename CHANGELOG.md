@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.4
+
+Publish shared `nativeMain`, `posixDynamicMain`, and `iosMain` KMP metadata.
+
+- Promote `src/nativeShared/kotlin` (`NativeRuntimeLoader`, `NativeLoadedCode`, metadata models) into a real `nativeMain` intermediate source set (with `posixDynamicMain` and `iosMain` inheriting from it) so downstream KMP libraries compiling intermediate native metadata (e.g. `desktopNativeMain`, `nativeMain`) resolve `NativeRuntimeLoader` cleanly.
+
 ## 0.2.3
 
 Open-world Native host run/staging ergonomics and Linux ELF `--as-needed` linking.

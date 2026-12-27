@@ -12,13 +12,13 @@ import platform.windows.GetLastError
 import platform.windows.GetProcAddress
 import platform.windows.LoadLibraryW
 
-internal fun openNativeLibrary(path: String): COpaquePointer = memScoped {
+internal actual fun openNativeLibrary(path: String): COpaquePointer = memScoped {
     val library = LoadLibraryW(path.wcstr.ptr)
         ?: throw RuntimeLoaderException("LoadLibraryW($path) failed: Win32 error ${GetLastError()}")
     library.reinterpret()
 }
 
-internal fun resolveNativeSymbol(library: COpaquePointer, name: String): COpaquePointer = memScoped {
+internal actual fun resolveNativeSymbol(library: COpaquePointer, name: String): COpaquePointer = memScoped {
     val address = GetProcAddress(library.reinterpret(), name.cstr.ptr)
         ?: throw RuntimeLoaderException("GetProcAddress($name) failed: Win32 error ${GetLastError()}")
     address.reinterpret()
